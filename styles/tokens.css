@@ -1,0 +1,15 @@
+:root {
+  --oat: #F3ECE4;
+  --paper: #FFFCF8;
+  --esp: #2B211C;
+  --ter: #C0502A;
+  --ter-dark: #8A3518; /* terracotta text on light surfaces at small sizes (AA: 6.9:1 on oat) */
+  --moc: #A47864;
+  --mcd: #7A5A4A;
+  --olv: #5E7A45;
+  --line: #E2D6C8;
+  --divider: #EADFD3;
+
+  --font-display: 'Bricolage Grotesque', system-ui, sans-serif;
+  --font-body: 'Instrument Sans', system-ui, sans-serif;
+}

@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "staging": "akd-pms-staging",
+    "live": "akd-pms-live"
+  }
+}

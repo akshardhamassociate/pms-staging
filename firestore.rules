@@ -1,0 +1,658 @@
+rules_version = '2';
+
+// AI-Enabled Office PMS - Firestore security rules.
+//
+// Default deny: any path not matched below is denied for everyone.
+// Nobody can hard-delete anything (archive instead), so no block allows delete.
+// Roles live in users/{email}.role: admin, internal (Akshardham team);
+// approver, bridge, coordinator (client team). A user whose email is not in
+// `users`, or whose `active` is false, can read and write nothing (the one
+// exception: they may get their own users doc so the app can say "no access").
+//
+// Workflow writes (the "one transaction" contract):
+// every workflow action is one batch/transaction that
+//   1. updates items/{id} (or inputs/{id}) with lastActivityId = A,
+//   2. creates activity/A (actorEmail = caller, createdAt = request.time,
+//      itemId/inputId = the target, verb = the action), and
+//   3. optionally creates notifications pointing at A.
+// The item/input rule reads activity/A with getAfter() and checks the verb's
+// transition; the activity rule checks the target now points at A. Neither
+// write can succeed without the other. itemsInternal.internalStage and
+// items.clientStage are checked against each other the same way.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------------------------------------------------------- helpers
+
+    // Signed in with a verified email (Google and email-link both set it true).
+    function signedIn() {
+      return request.auth != null
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function email() {
+      return request.auth.token.email.lower();
+    }
+
+    function profilePath() {
+      return /databases/$(database)/documents/users/$(email());
+    }
+
+    function profile() {
+      return get(/databases/$(database)/documents/users/$(email()));
+    }
+
+    // On the allowlist and active. Every role helper below implies this.
+    function isActive() {
+      return signedIn()
+        && exists(profilePath())
+        && profile().data.get('active', false) == true;
+    }
+
+    function role() {
+      return profile().data.get('role', '');
+    }
+
+    function isAdmin()       { return isActive() && role() == 'admin'; }
+    function isInternal()    { return isActive() && role() in ['admin', 'internal']; }
+    function isApprover()    { return isActive() && role() == 'approver'; }
+    function isBridge()      { return isActive() && role() == 'bridge'; }
+    function isCoordinator() { return isActive() && role() == 'coordinator'; }
+    function isClient()      { return isActive() && role() in ['approver', 'bridge', 'coordinator']; }
+
+    // The write stamps updatedAt with the server time and updatedBy with the caller.
+    function stampOk() {
+      return request.resource.data.updatedAt == request.time
+        && request.resource.data.updatedBy == email();
+    }
+
+    // A create also stamps createdAt / createdBy.
+    function createStampOk() {
+      return request.resource.data.createdAt == request.time
+        && request.resource.data.createdBy == email()
+        && stampOk();
+    }
+
+    // An update touches only the given fields.
+    function onlyChanges(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+
+    function docPath(coll, id) {
+      return /databases/$(database)/documents/$(coll)/$(id);
+    }
+
+    // ------------------------------------------------------- field validators
+
+    function optStr(d, key, max) {
+      return !(key in d) || (d[key] is string && d[key].size() <= max);
+    }
+
+    function titleOk(t) {
+      return t is string && t.trim().size() >= 3 && t.size() <= 120;
+    }
+
+    function ymdOk(s) {
+      return s is string && s.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    // Same shape as domain/validate.js normalizeDriveUrl output.
+    function driveUrlOk(u) {
+      return u is string && u.size() <= 2000
+        && u.matches('^https://(drive|docs)[.]google[.]com/[^\\s]*$');
+    }
+
+    // requested_changes note: 1-2000 characters, not only spaces.
+    function noteOk(n) {
+      return n is string && n.size() <= 2000 && n.trim().size() >= 1;
+    }
+
+    // ------------------------------------------------- stage model (mirror)
+    // Mirrors domain/stages.js exactly; tests/rules/stageMoves.test.js checks
+    // all 144 (from, to) pairs against tests/fixtures/stageMoves.js.
+
+    function stageOk(n) {
+      return n is int && n >= 1 && n <= 12;
+    }
+
+    function clientStageOf(n) {
+      return n <= 6 ? 'discussion'
+        : n == 7 ? 'solution_review'
+        : n == 8 ? 'building'
+        : n <= 10 ? 'testing'
+        : 'live';
+    }
+
+    // The manual "Move to" rule. 6 -> 7 (send for review) and 7 -> 8 (approval)
+    // are separate workflow actions, never manual moves.
+    function manualMoveOk(from, to) {
+      return stageOk(from) && stageOk(to) && from != to && (
+        (from <= 6 && (to < from || (to == from + 1 && to != 7)))
+        || (from == 7 && to <= 6)
+        || (from >= 8 && (to == from + 1 || to <= 6 || (to >= 8 && to < from)))
+      );
+    }
+
+    // Moving back to 7 or earlier from 7 or later withdraws the review; any
+    // move that lands on 8+ (fix loops included) keeps it.
+    function reviewAfterMove(from, to, current) {
+      return (to <= 7 && from >= 7) ? 'none' : current;
+    }
+
+    // ------------------------------------------------------------------ users
+    // Read: any active user (names and avatars); a verified signed-in user may
+    // also get their OWN doc even if inactive or missing. Write: admin only.
+    match /users/{userEmail} {
+      allow get: if isActive() || (signedIn() && userEmail == email());
+      allow list: if isActive();
+      allow create, update: if isAdmin();
+    }
+
+    // ------------------------------------------------------------------ items
+    // Read: any active user.
+    // Create: internal, as `item_created` (with itemsInternal at stage 1).
+    // Update: a plain edit by internal (title, type, dueDate, ownerName,
+    // archived), or a workflow action: lastActivityId changes to a new activity
+    // whose verb picks the transition checked below. Delete: never.
+    match /items/{itemId} {
+      allow read: if isActive();
+      allow create: if itemCreateOk(itemId);
+      allow update: if isActive() && (itemPlainEditOk() || itemWorkflowOk(itemId));
+
+      // Versions - read: any active user. Create: internal, only inside the
+      // send-for-review batch that makes it the item's currentVersion.
+      // Immutable: no update, no delete.
+      match /versions/{versionId} {
+        allow read: if isActive();
+        allow create: if versionCreateOk(itemId, versionId);
+      }
+
+      // Client-visible comments - read: any active user. Writes: Slice 2.
+      match /comments/{commentId} {
+        allow read: if isActive();
+      }
+    }
+
+    function itemFieldsOk(d) {
+      return titleOk(d.title)
+        && d.type in ['sop', 'position_contract', 'brain', 'template', 'other']
+        && (!('dueDate' in d) || d.dueDate == '' || ymdOk(d.dueDate))
+        && optStr(d, 'ownerName', 80)
+        && d.archived is bool;
+    }
+
+    function itemCreateOk(itemId) {
+      let d = request.resource.data;
+      return isInternal()
+        && d.keys().hasOnly(['title', 'type', 'function', 'clientStage', 'reviewState', 'currentVersion',
+             'dueDate', 'ownerName', 'archived', 'lastActivityId', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && d.keys().hasAll(['title', 'type', 'function', 'clientStage', 'reviewState', 'currentVersion',
+             'archived', 'lastActivityId', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && createStampOk()
+        && itemFieldsOk(d)
+        && d['function'] == 'marketing'
+        && d.clientStage == 'discussion'
+        && d.reviewState == 'none'
+        && d.currentVersion == 0
+        && d.archived == false
+        && newActivityOk(getAfter(docPath('activity', d.lastActivityId)).data, 'item_created', 'itemId', itemId)
+        && getAfter(docPath('itemsInternal', itemId)).data.internalStage == 1;
+    }
+
+    function itemPlainEditOk() {
+      return isInternal()
+        && onlyChanges(['title', 'type', 'dueDate', 'ownerName', 'archived', 'updatedAt', 'updatedBy'])
+        && stampOk()
+        && itemFieldsOk(request.resource.data);
+    }
+
+    // The activity `a` (a map) was written in this request, by the caller, for
+    // this target, with this verb.
+    function newActivityOk(a, verb, field, id) {
+      return a.verb == verb
+        && a.actorEmail == email()
+        && a.createdAt == request.time
+        && a.get(field, null) == id;
+    }
+
+    function itemWorkflowOk(itemId) {
+      return request.resource.data.lastActivityId != resource.data.lastActivityId
+        && stampOk()
+        && itemTransitionOk(itemId,
+             getAfter(docPath('activity', request.resource.data.lastActivityId)).data,
+             resource.data, request.resource.data);
+    }
+
+    function itemTransitionOk(itemId, a, old, d) {
+      return newActivityOk(a, a.verb, 'itemId', itemId) && (
+        (a.verb == 'moved_stage' && itemMoveOk(itemId, a, old, d))
+        || (a.verb == 'sent_for_review' && itemSendOk(itemId, a, old, d))
+        || (a.verb == 'verified' && itemVerifyOk(old, d))
+        || (a.verb == 'approved' && itemApproveOk(itemId, a, old, d))
+        || (a.verb == 'requested_changes' && itemRequestChangesOk(itemId, a, old, d))
+        || (a.verb == 'undone' && itemUndoOk(itemId, a, old, d))
+      );
+    }
+
+    function stageAfter(itemId) {
+      return getAfter(docPath('itemsInternal', itemId)).data.internalStage;
+    }
+
+    // moved_stage (internal): itemsInternal from -> to by manualMoveOk; client
+    // stage and review state follow; client-visible only if clientStage changed.
+    function itemMoveOk(itemId, a, old, d) {
+      return isInternal()
+        && onlyChanges(['clientStage', 'reviewState', 'lastActivityId', 'updatedAt', 'updatedBy'])
+        && itemMoveStagesOk(get(docPath('itemsInternal', itemId)).data.internalStage, stageAfter(itemId), a, old, d);
+    }
+
+    function itemMoveStagesOk(from, to, a, old, d) {
+      return manualMoveOk(from, to)
+        && d.clientStage == clientStageOf(to)
+        && d.reviewState == reviewAfterMove(from, to, old.reviewState)
+        && a.clientVisible == (d.clientStage != old.clientStage);
+    }
+
+    // sent_for_review (internal): 6 -> 7, new version created in the same batch.
+    // Admin may skip verification (activity.skipVerification == true).
+    function itemSendOk(itemId, a, old, d) {
+      return isInternal()
+        && onlyChanges(['clientStage', 'reviewState', 'currentVersion', 'lastActivityId', 'updatedAt', 'updatedBy'])
+        && old.reviewState in ['none', 'changes_requested']
+        && d.clientStage == 'solution_review'
+        && d.currentVersion == old.currentVersion + 1
+        && ((d.reviewState == 'awaiting_verification' && a.get('skipVerification', false) == false)
+            || (d.reviewState == 'awaiting_approval' && a.get('skipVerification', false) == true && isAdmin()))
+        && stageAfter(itemId) == 7
+        && existsAfter(/databases/$(database)/documents/items/$(itemId)/versions/$(string(d.currentVersion)));
+    }
+
+    // verified (bridge): awaiting_verification -> awaiting_approval, no stage change.
+    function itemVerifyOk(old, d) {
+      return isBridge()
+        && onlyChanges(['reviewState', 'lastActivityId', 'updatedAt', 'updatedBy'])
+        && old.reviewState == 'awaiting_verification'
+        && d.reviewState == 'awaiting_approval';
+    }
+
+    // approved (approver only): awaiting_approval -> approved, 7 -> 8.
+    function itemApproveOk(itemId, a, old, d) {
+      return isApprover()
+        && onlyChanges(['reviewState', 'clientStage', 'lastActivityId', 'updatedAt', 'updatedBy'])
+        && old.reviewState == 'awaiting_approval'
+        && d.reviewState == 'approved'
+        && d.clientStage == 'building'
+        && a.get('fromReviewState', null) == 'awaiting_approval'
+        && stageAfter(itemId) == 8;
+    }
+
+    // requested_changes: approver from awaiting_approval; bridge from
+    // awaiting_verification or awaiting_approval. 7 -> 6, note required.
+    function itemRequestChangesOk(itemId, a, old, d) {
+      return ((isApprover() && old.reviewState == 'awaiting_approval')
+              || (isBridge() && old.reviewState in ['awaiting_verification', 'awaiting_approval']))
+        && onlyChanges(['reviewState', 'clientStage', 'lastActivityId', 'updatedAt', 'updatedBy'])
+        && d.reviewState == 'changes_requested'
+        && d.clientStage == 'discussion'
+        && a.get('fromReviewState', null) == old.reviewState
+        && noteOk(a.get('note', null))
+        && stageAfter(itemId) == 6;
+    }
+
+    // undone: the author of the item's last activity (an approval or a change
+    // request) within 2 minutes of it, with nothing written since. Restores the
+    // review state before it, client review, stage 7.
+    function itemUndoOk(itemId, a, old, d) {
+      return (isApprover() || isBridge())
+        && a.get('undoOf', null) == old.lastActivityId
+        && onlyChanges(['reviewState', 'clientStage', 'lastActivityId', 'updatedAt', 'updatedBy'])
+        && undoTargetOk(itemId, get(docPath('activity', old.lastActivityId)).data, old, d)
+        && d.clientStage == 'solution_review'
+        && stageAfter(itemId) == 7;
+    }
+
+    function undoTargetOk(itemId, orig, old, d) {
+      return orig.actorEmail == email()
+        && orig.get('itemId', null) == itemId
+        && orig.verb in ['approved', 'requested_changes']
+        && request.time < orig.createdAt + duration.value(2, 'm')
+        && old.reviewState == (orig.verb == 'approved' ? 'approved' : 'changes_requested')
+        && orig.get('fromReviewState', null) in ['awaiting_verification', 'awaiting_approval']
+        && d.reviewState == orig.fromReviewState;
+    }
+
+    function versionCreateOk(itemId, versionId) {
+      let d = request.resource.data;
+      let item = getAfter(docPath('items', itemId)).data;
+      return isInternal()
+        && d.keys().hasOnly(['number', 'purpose', 'steps', 'changes', 'docUrl', 'sentForReviewAt',
+             'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && createStampOk()
+        && d.number is int
+        && string(d.number) == versionId
+        && item.currentVersion == d.number
+        && d.purpose is string && d.purpose.trim().size() >= 10 && d.purpose.size() <= 500
+        && d.steps is list && d.steps.size() >= 1 && d.steps.size() <= 30
+        && (!('changes' in d) || (d.changes is list && d.changes.size() <= 20))
+        && driveUrlOk(d.docUrl)
+        && d.sentForReviewAt == request.time
+        && newActivityOk(getAfter(docPath('activity', item.lastActivityId)).data, 'sent_for_review', 'itemId', itemId);
+    }
+
+    // ---------------------------------------------------------- itemsInternal
+    // Read: internal roles only (admin, internal).
+    // Create: internal, at stage 1, only in the item_created batch.
+    // Update: a plain edit by internal (difficulty, notes, assignee), or the
+    // internalStage step of a workflow action written in the same batch. Client
+    // roles (approver, bridge) may only move internalStage for approve (7 -> 8),
+    // request changes (7 -> 6) and undo (back to 7). Delete: never.
+    match /itemsInternal/{itemId} {
+      allow read: if isInternal();
+      allow create: if internalCreateOk(itemId);
+      allow update: if isActive() && (internalPlainEditOk() || internalWorkflowOk(itemId));
+    }
+
+    function internalFieldsOk(d) {
+      return (!('difficulty' in d) || d.difficulty in ['easy', 'moderate', 'tough'])
+        && optStr(d, 'researchNotes', 5000)
+        && optStr(d, 'feasibilityNotes', 5000)
+        && optStr(d, 'assigneeEmail', 254);
+    }
+
+    function internalCreateOk(itemId) {
+      let d = request.resource.data;
+      return isInternal()
+        && d.keys().hasOnly(['internalStage', 'difficulty', 'researchNotes', 'feasibilityNotes', 'assigneeEmail',
+             'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && createStampOk()
+        && d.internalStage == 1
+        && internalFieldsOk(d)
+        && newActivityOk(
+             getAfter(docPath('activity', getAfter(docPath('items', itemId)).data.lastActivityId)).data,
+             'item_created', 'itemId', itemId);
+    }
+
+    function internalPlainEditOk() {
+      return isInternal()
+        && onlyChanges(['difficulty', 'researchNotes', 'feasibilityNotes', 'assigneeEmail', 'updatedAt', 'updatedBy'])
+        && stampOk()
+        && internalFieldsOk(request.resource.data);
+    }
+
+    function internalWorkflowOk(itemId) {
+      let item = getAfter(docPath('items', itemId)).data;
+      return onlyChanges(['internalStage', 'updatedAt', 'updatedBy'])
+        && stampOk()
+        && internalStepOk(itemId, item, getAfter(docPath('activity', item.lastActivityId)).data,
+             resource.data.internalStage, request.resource.data.internalStage);
+    }
+
+    // The new stage implied by the verb and the item's review state after the
+    // write. moved_stage targets are checked by the items rule (manualMoveOk).
+    function internalStepOk(itemId, item, a, from, to) {
+      return newActivityOk(a, a.verb, 'itemId', itemId) && (
+        (a.verb == 'moved_stage' && isInternal() && stageOk(to))
+        || (a.verb == 'sent_for_review' && isInternal() && from == 6 && to == 7)
+        || (a.verb == 'approved' && isApprover()
+            && item.reviewState == 'approved' && from == 7 && to == 8)
+        || (a.verb == 'requested_changes' && (isApprover() || isBridge())
+            && item.reviewState == 'changes_requested' && from == 7 && to == 6)
+        || (a.verb == 'undone' && (isApprover() || isBridge())
+            && item.reviewState in ['awaiting_verification', 'awaiting_approval']
+            && (from == 8 || from == 6) && to == 7)
+      );
+    }
+
+    // ---------------------------------------------------------- internalNotes
+    // Read: internal roles only. Create: internal, stamped as the creator, only
+    // text and stamps. Update: internal, text and stamps only. Text up to 5000 chars. Delete: never.
+    match /internalNotes/{noteId} {
+      allow read: if isInternal();
+      allow create: if isInternal()
+        && request.resource.data.keys().hasOnly(['text', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && createStampOk()
+        && request.resource.data.text is string
+        && request.resource.data.text.size() <= 5000;
+      allow update: if isInternal()
+        && onlyChanges(['text', 'updatedAt', 'updatedBy'])
+        && stampOk()
+        && request.resource.data.text is string
+        && request.resource.data.text.size() <= 5000;
+    }
+
+    // ----------------------------------------------------------------- inputs
+    // Read: any active user.
+    // Create: internal, as `input_created`, status open, owned by an active
+    // client user (approver, bridge or coordinator).
+    // Update: a plain edit by internal while the input is open (title,
+    // description, dueDate, ownerEmail; no activity, lastActivityId unchanged),
+    // or a workflow action (lastActivityId -> new activity):
+    // input_submitted (owner), input_accepted (internal), input_reminded
+    // (approver, at most once an hour). Delete: never.
+    match /inputs/{inputId} {
+      allow read: if isActive();
+      allow create: if inputCreateOk(inputId);
+      allow update: if isActive() && (inputPlainEditOk() || inputWorkflowOk(inputId));
+    }
+
+    // Field checks shared by input create and the plain edit.
+    function inputFieldsOk(d) {
+      return titleOk(d.title)
+        && optStr(d, 'description', 2000)
+        && ymdOk(d.dueDate)
+        && d.ownerEmail is string
+        && inputOwnerOk(get(docPath('users', d.ownerEmail)).data);
+    }
+
+    function inputCreateOk(inputId) {
+      let d = request.resource.data;
+      return isInternal()
+        && d.keys().hasOnly(['title', 'description', 'ownerEmail', 'dueDate', 'status', 'driveUrl',
+             'lastActivityId', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && d.keys().hasAll(['title', 'ownerEmail', 'dueDate', 'status', 'lastActivityId',
+             'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && createStampOk()
+        && d.status == 'open'
+        && (!('driveUrl' in d) || d.driveUrl == '')
+        && inputFieldsOk(d)
+        && newActivityOk(getAfter(docPath('activity', d.lastActivityId)).data, 'input_created', 'inputId', inputId);
+    }
+
+    // D24: internal users edit an open input's request fields as a plain edit.
+    // Status, driveUrl, note, submittedAt, remindedAt and lastActivityId stay as they are.
+    function inputPlainEditOk() {
+      return isInternal()
+        && resource.data.status == 'open'
+        && onlyChanges(['title', 'description', 'dueDate', 'ownerEmail', 'updatedAt', 'updatedBy'])
+        && request.resource.data.get('lastActivityId', null) == resource.data.get('lastActivityId', null)
+        && stampOk()
+        && inputFieldsOk(request.resource.data);
+    }
+
+    function inputOwnerOk(u) {
+      return u.get('active', false) == true && u.get('role', '') in ['approver', 'bridge', 'coordinator'];
+    }
+
+    function inputWorkflowOk(inputId) {
+      return request.resource.data.lastActivityId != resource.data.get('lastActivityId', null)
+        && stampOk()
+        && inputStepOk(inputId,
+             getAfter(docPath('activity', request.resource.data.lastActivityId)).data,
+             resource.data, request.resource.data);
+    }
+
+    function inputStepOk(inputId, a, old, d) {
+      return newActivityOk(a, a.verb, 'inputId', inputId) && (
+        (a.verb == 'input_submitted' && inputSubmitOk(old, d))
+        || (a.verb == 'input_accepted' && inputAcceptOk(old, d))
+        || (a.verb == 'input_reminded' && inputRemindOk(old, d))
+      );
+    }
+
+    function inputSubmitOk(old, d) {
+      return old.ownerEmail == email()
+        && onlyChanges(['status', 'driveUrl', 'note', 'submittedAt', 'lastActivityId', 'updatedAt', 'updatedBy'])
+        && old.status == 'open'
+        && d.status == 'submitted'
+        && driveUrlOk(d.driveUrl)
+        && optStr(d, 'note', 2000)
+        && d.submittedAt == request.time;
+    }
+
+    function inputAcceptOk(old, d) {
+      return isInternal()
+        && onlyChanges(['status', 'lastActivityId', 'updatedAt', 'updatedBy'])
+        && old.status == 'submitted'
+        && d.status == 'accepted';
+    }
+
+    function inputRemindOk(old, d) {
+      return isApprover()
+        && onlyChanges(['remindedAt', 'lastActivityId', 'updatedAt', 'updatedBy'])
+        && old.status == 'open'
+        && d.remindedAt == request.time
+        && (old.get('remindedAt', null) == null || old.remindedAt < request.time - duration.value(1, 'h'));
+    }
+
+    // ------------------------------------------------------------- milestones
+    // Read: any active user. Writes: not yet.
+    match /milestones/{milestoneId} {
+      allow read: if isActive();
+    }
+
+    // ----------------------------------------------------------- dailyUpdates
+    // Read: any active user. Writes: not yet.
+    match /dailyUpdates/{updateId} {
+      allow read: if isActive();
+    }
+
+    // ------------------------------------------------------------ suggestions
+    // Read: any active user. Writes: not yet.
+    match /suggestions/{suggestionId} {
+      allow read: if isActive();
+    }
+
+    // --------------------------------------------------------------- activity
+    // Append-only. Read: active users; client roles only see clientVisible == true
+    // (a client list query must filter on it).
+    // Create: as the caller (email, name and team from their users doc), at
+    // request.time, for exactly one item or input that this same request points
+    // at it (lastActivityId == this id). Every verb except moved_stage is
+    // client-visible; the items rule decides clientVisible for moved_stage. The item/input rule checks the verb's
+    // transition and verb-specific fields. Update/delete: never.
+    match /activity/{activityId} {
+      allow read: if isActive()
+        && (resource.data.clientVisible == true || isInternal());
+      allow create: if activityCreateOk(activityId);
+    }
+
+    function itemVerbs() {
+      return ['item_created', 'moved_stage', 'sent_for_review', 'verified', 'approved', 'requested_changes', 'undone'];
+    }
+
+    function inputVerbs() {
+      return ['input_created', 'input_submitted', 'input_accepted', 'input_reminded'];
+    }
+
+    function activityCreateOk(activityId) {
+      let d = request.resource.data;
+      return isActive()
+        && d.keys().hasOnly(['actorEmail', 'actorName', 'team', 'verb', 'text', 'clientVisible', 'createdAt',
+             'createdBy', 'updatedAt', 'updatedBy', 'itemId', 'inputId', 'version', 'note', 'fromReviewState',
+             'undoOf', 'skipVerification'])
+        && d.keys().hasAll(['actorEmail', 'actorName', 'team', 'verb', 'text', 'clientVisible', 'createdAt'])
+        && d.actorEmail == email()
+        && d.actorName == profile().data.get('name', null)
+        && d.team == profile().data.get('team', null)
+        && d.createdAt == request.time
+        && d.text is string && d.text.size() <= 2500
+        && d.clientVisible is bool
+        && (d.verb == 'moved_stage' || d.clientVisible == true)
+        && (!('createdBy' in d) || d.createdBy == email())
+        && (!('updatedAt' in d) || d.updatedAt == request.time)
+        && (!('updatedBy' in d) || d.updatedBy == email())
+        && (!('version' in d) || d.version is int)
+        && optStr(d, 'note', 2000)
+        && (!('fromReviewState' in d) || d.fromReviewState in ['awaiting_verification', 'awaiting_approval'])
+        && (!('undoOf' in d) || d.undoOf is string)
+        && (!('skipVerification' in d) || d.skipVerification is bool)
+        && activityLinkOk(activityId, d);
+    }
+
+    function activityLinkOk(activityId, d) {
+      return ('itemId' in d && !('inputId' in d) && d.verb in itemVerbs()
+              && getAfter(docPath('items', d.itemId)).data.lastActivityId == activityId)
+        || ('inputId' in d && !('itemId' in d) && d.verb in inputVerbs()
+              && getAfter(docPath('inputs', d.inputId)).data.lastActivityId == activityId);
+    }
+
+    // ---------------------------------------------------------- notifications
+    // Read: the recipient only (a list query must filter toEmail == own email).
+    // Create: only alongside an activity the caller writes in the same request
+    // (which itself needs an active user and a valid workflow write), with that
+    // activity's text; never to yourself; unread; recipient lower-cased.
+    // Update: the recipient may only mark it read (false -> true), stamped.
+    // Delete: never.
+    match /notifications/{notificationId} {
+      allow read: if isActive() && resource.data.toEmail == email();
+      allow create: if notificationCreateOk();
+      allow update: if isActive()
+        && resource.data.toEmail == email()
+        && onlyChanges(['read', 'updatedAt', 'updatedBy'])
+        && resource.data.read == false
+        && request.resource.data.read == true
+        && stampOk();
+    }
+
+    function notificationCreateOk() {
+      let d = request.resource.data;
+      return signedIn()
+        && d.keys().hasOnly(['toEmail', 'activityId', 'text', 'read', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && d.keys().hasAll(['toEmail', 'activityId', 'text', 'read', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && createStampOk()
+        && d.toEmail is string
+        && d.toEmail == d.toEmail.lower()
+        && d.toEmail != email()
+        && d.read == false
+        && d.text is string && d.text.size() <= 2500
+        && d.activityId is string
+        && notificationActivityOk(getAfter(docPath('activity', d.activityId)).data);
+    }
+
+    // Same caller, same request, and the same text as the activity it announces.
+    function notificationActivityOk(a) {
+      return a.actorEmail == email()
+        && a.createdAt == request.time
+        && request.resource.data.text == a.text;
+    }
+
+    // ----------------------------------------------------------- clientErrors
+    // Create: any active user, as themselves, with a fixed shape and size limits.
+    // Read: admin only. Update/delete: never.
+    match /clientErrors/{errorId} {
+      allow create: if isActive()
+        && request.resource.data.keys().hasOnly(['message', 'stack', 'view', 'appVersion', 'userEmail', 'userAgent', 'online', 'createdAt'])
+        && request.resource.data.userEmail == email()
+        && request.resource.data.message is string
+        && request.resource.data.message.size() <= 2000
+        && (!('stack' in request.resource.data)
+            || (request.resource.data.stack is string && request.resource.data.stack.size() <= 1500))
+        && request.resource.data.view is string && request.resource.data.view.size() <= 100
+        && request.resource.data.appVersion is string && request.resource.data.appVersion.size() <= 30
+        && request.resource.data.userAgent is string && request.resource.data.userAgent.size() <= 500
+        && request.resource.data.online is bool
+        && request.resource.data.createdAt == request.time;
+      allow read: if isAdmin();
+    }
+
+    // ------------------------------------------------------------------- meta
+    // Read: any active user (version check). Create/update: admin only. Delete: never.
+    match /meta/{docId} {
+      allow read: if isActive();
+      allow create, update: if isAdmin();
+    }
+  }
+}

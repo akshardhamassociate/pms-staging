@@ -1,0 +1,55 @@
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--oat);
+  color: var(--esp);
+  font-family: var(--font-body);
+  font-weight: 400;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+h1, h2, h3, h4, .disp {
+  font-family: var(--font-display);
+  font-weight: 500;
+  margin: 0;
+}
+
+/* Type scale, desktop (spec 9.2) */
+h1 { font-size: 28px; line-height: 1.15; }
+h2 { font-size: 18px; }
+h3 { font-size: 16px; }
+h4 { font-size: 14px; }
+small, .meta { font-size: 12px; }
+
+@media (max-width: 719px) {
+  h1 { font-size: 24px; }
+  body { font-size: 14px; }
+}
+
+.mu { color: var(--mcd); }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--ter);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
