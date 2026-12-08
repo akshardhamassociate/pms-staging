@@ -2,7 +2,9 @@ import { boot } from './core/boot.js';
 import { getEnv } from './core/env.js';
 import { initFirebase } from './core/firebase.js';
 import { configureErrorReporting, installGlobalHandlers } from './core/errors.js';
-import { completeEmailLinkSignIn, sendEmailLink, signInWithGoogle, signOutUser, watchSession } from './core/auth.js';
+import {
+  clearLocalCache, completeEmailLinkSignIn, sendEmailLink, signInWithGoogle, signOutUser, watchSession,
+} from './core/auth.js';
 import { watchConnection } from './core/connection.js';
 import { readVersion } from './core/version.js';
 import { applyUpdate, forceUpdate, prepareUpdate, registerServiceWorker } from './core/serviceWorker.js';
@@ -26,6 +28,7 @@ boot({
   signInWithGoogle,
   sendEmailLink,
   signOutUser,
+  clearLocalCache,
   window,
   // New-version check and the service worker (Task 15)
   readVersion,

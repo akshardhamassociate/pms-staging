@@ -4,7 +4,8 @@ import { h, placeChildren } from './dom.js';
 import { prefersReducedMotion } from './motion.js';
 import { showToast } from './toast.js';
 import { formatDue } from '../domain/format.js';
-import { AppError, friendlyMessage } from '../core/errors.js';
+import { AppError } from '../core/errors.js';
+import { inputMessage } from '../views/labels.js';
 
 const STATUS_LABEL = { submitted: 'Submitted', accepted: 'Accepted' };
 const TICK_MS = 300; // spec 9.2 checklist tick
@@ -57,7 +58,7 @@ export function createChecklist(container, {
       reminding.delete(input.id);
       if (destroyed) return;
       refreshRemind(input.id);
-      showToast(friendlyMessage(err instanceof AppError ? err.code : 'unknown', 'send the reminder'));
+      showToast(inputMessage(err instanceof AppError ? err.code : 'unknown', 'send the reminder')); // D33
       return;
     }
     reminding.delete(input.id);

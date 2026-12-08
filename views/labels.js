@@ -31,6 +31,19 @@ export function inputMessage(code, action) {
   return code === 'item_changed' ? 'This request just changed. Refresh to see the latest.' : friendlyMessage(code, action);
 }
 
+// Who can own an input request (firestore.rules inputOwnerOk; the internal panel's owner list is the same roles).
+export const INPUT_OWNER_ROLES = ['approver', 'bridge', 'coordinator'];
+
+/**
+ * True when `profile` may submit `input`: it is open and addressed to them (firestore.rules inputSubmitOk: the owner
+ * submits, whatever their client role).
+ */
+export function canSubmitInput(profile, input) {
+  const me = lower(profile && profile.email);
+  return !!input && input.status === 'open' && INPUT_OWNER_ROLES.includes(profile && profile.role)
+    && me !== '' && lower(input.ownerEmail) === me;
+}
+
 /** The first name of the user with `email` in `users`, or the email itself when unknown. */
 export function firstNameOf(users, email) {
   const e = lower(email);

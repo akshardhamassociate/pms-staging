@@ -1,12 +1,14 @@
 // A "Your turn" document sheet: collapsed card, Review (expand on desktop, bottom sheet on mobile),
 // Approve / Request changes / Verify, then the stamp and exit sequence. Presentational only.
+// Offline (spec 11): opts.online (default true) and card.setOnline(online), driven by the page. Approve, Verify and
+// Send to team need a transaction, so they are disabled offline with "You're offline. Approvals need a connection.".
 import { h, trackUnsaved } from './dom.js';
 import { prefersReducedMotion } from './motion.js';
 import { showToast } from './toast.js';
 import { openBottomSheet } from './bottomSheet.js';
 import { asDate, formatShortDate, waitingFor } from '../domain/format.js';
 import { validateNote, normalizeDriveUrl } from '../domain/validate.js';
-import { AppError, friendlyMessage } from '../core/errors.js';
+import { AppError, OFFLINE_APPROVALS, friendlyMessage } from '../core/errors.js';
 
 const FADE_AT_MS = 1100;
 const COLLAPSE_AT_MS = 1400;
@@ -36,6 +38,7 @@ export function createReviewSheet(item, version, opts = {}) {
     announce = true, // false: the caller announces the result from its own live region (no in-card status)
     onClosed, // called when the user collapses the desktop review or closes the mobile sheet (not on a decision)
   } = opts;
+  let online = opts.online !== false;
   const mobile = mode === 'mobile';
   const title = String(item.title || '');
   const id = `rv${++uid}`;
@@ -56,6 +59,7 @@ export function createReviewSheet(item, version, opts = {}) {
   const cardErr = h('p', { class: 'rv-err', role: 'alert' });
   const pv = h('div', { class: 'rv-pv', id: `${id}-pv`, inert: true });
   const act = h('div', { class: 'rv-act' });
+  const off = h('div', { class: 'rv-off' }); // the offline note while the desktop review is open
   const rc = h('div', { class: 'rv-rc' });
   const card = h('div', { class: 'sheet rv' },
     h('div', { class: 'rv-row' },
@@ -65,6 +69,7 @@ export function createReviewSheet(item, version, opts = {}) {
         h('p', { class: 'rv-meta mu' }, metaText),
         mobile ? null : pv,
         act,
+        mobile ? null : off,
         mobile ? null : rc,
         cardErr)),
     stamp, live);
@@ -75,7 +80,8 @@ export function createReviewSheet(item, version, opts = {}) {
   const noteSyncs = new Set(); // data-unsaved sync of each note opened (card and sheet)
   let expanded = false; // desktop
   let sheet = null; // mobile bottom sheet handle
-  let view = null; // { rc, err, buttons: [] } for the place the actions currently live
+  let view = null; // { rc, err, off, note, buttons: [] } for the place the actions currently live
+  const txButtons = new WeakSet(); // Approve, Verify, Send to team: they need a connection
   const timers = new Set();
   let frame = null;
   let toastShown = false;
@@ -106,18 +112,29 @@ export function createReviewSheet(item, version, opts = {}) {
   // ------------------------------------------------------------ actions
   function actionButtons(target) {
     const buttons = [];
-    const add = (label, cls, onclick) => {
+    const add = (label, cls, onclick, tx) => {
       const b = h('button', { type: 'button', class: cls, onclick }, label);
-      b.disabled = busy || done;
+      if (tx) txButtons.add(b);
       buttons.push(b);
       return b;
     };
     const out = [];
-    if (actions.includes('approve')) out.push(add('Approve', 'btn bp', () => run('approve', () => onApprove())));
-    if (actions.includes('verify')) out.push(add('Verify', 'btn bp', () => run('verify', () => onVerify())));
-    if (actions.includes('requestChanges')) out.push(add('Request changes', 'btn bs', () => openNote(target)));
+    if (actions.includes('approve')) out.push(add('Approve', 'btn bp', () => run('approve', () => onApprove()), true));
+    if (actions.includes('verify')) out.push(add('Verify', 'btn bp', () => run('verify', () => onVerify()), true));
+    if (actions.includes('requestChanges')) out.push(add('Request changes', 'btn bs', () => openNote(target), false));
     target.buttons = buttons;
+    refreshButtons(target);
     return out;
+  }
+
+  // Busy or decided: every action is disabled. Offline: the ones that need a transaction, with the note.
+  function refreshButtons(target = view) {
+    if (!target) return;
+    for (const b of target.buttons) b.disabled = busy || done || (!online && txButtons.has(b));
+    const show = !online && !done;
+    if (show && !target.note) target.note = h('p', { class: 'ip-offline rv-offline', role: 'status' }, OFFLINE_APPROVALS);
+    if (show && !target.note.isConnected) target.off.appendChild(target.note);
+    if (!show && target.note) target.note.remove();
   }
 
   function openNote(target) {
@@ -136,7 +153,7 @@ export function createReviewSheet(item, version, opts = {}) {
       type: 'button',
       class: 'btn bp',
       onclick: () => {
-        if (busy || done) return;
+        if (busy || done || !online) return;
         const msg = validateNote(ta.value);
         if (msg) {
           err.textContent = msg;
@@ -148,19 +165,14 @@ export function createReviewSheet(item, version, opts = {}) {
       },
     }, 'Send to team');
     const cancel = h('button', { type: 'button', class: 'btn bs', onclick: () => target.rc.replaceChildren() }, 'Cancel');
-    send.disabled = busy || done;
-    cancel.disabled = busy || done;
+    txButtons.add(send);
     target.buttons.push(send, cancel);
+    refreshButtons(target);
     target.rc.replaceChildren(
       h('label', { class: 'lbl', for: taId }, 'What should change?'),
       ta, err,
       h('div', { class: 'rv-rc-act' }, send, cancel));
     ta.focus();
-  }
-
-  function setDisabled(value) {
-    if (!view) return;
-    for (const b of view.buttons) b.disabled = value;
   }
 
   // One alert at a time, so the message is announced once: the open sheet's, otherwise the card's (which also
@@ -177,25 +189,26 @@ export function createReviewSheet(item, version, opts = {}) {
   }
 
   async function run(kind, call) {
-    if (busy || done) return;
+    if (busy || done || !online) return; // a disabled button does nothing, whatever dispatched the click
     busy = true;
-    setDisabled(true);
+    refreshButtons();
     clearError();
     let result;
     try {
       result = await call();
     } catch (err) {
       busy = false;
-      const msg = friendlyMessage(err instanceof AppError ? err.code : 'unknown', KINDS[kind].action);
+      const msg = friendlyMessage(err instanceof AppError ? err.code : 'unknown', KINDS[kind].action, { approval: true });
       // Destroyed: the card is gone, so say it in a toast; a failure is never silent.
       if (destroyed) showToast(msg);
       if (destroyed || !card.isConnected) return;
-      setDisabled(false);
+      refreshButtons();
       showError(msg);
       return;
     }
     busy = false;
     done = true;
+    refreshButtons(); // stays disabled; the offline note goes
     for (const sync of noteSyncs) sync(); // the note was sent: no longer unsaved
     if (destroyed) {
       undoToast(kind, result); // committed after the card was destroyed: Undo is still offered, card untouched
@@ -291,7 +304,7 @@ export function createReviewSheet(item, version, opts = {}) {
     pv.removeAttribute('inert');
     pv.style.maxHeight = `${pv.scrollHeight}px`;
     if (prefersReducedMotion()) pv.style.maxHeight = 'none';
-    view = { rc, err: cardErr, buttons: [] };
+    view = { rc, err: cardErr, off, note: null, buttons: [] };
     const hide = h('button', {
       type: 'button', class: 'btn bg', 'aria-expanded': 'true', 'aria-controls': pv.id, onclick: collapse,
     }, 'Hide');
@@ -309,6 +322,7 @@ export function createReviewSheet(item, version, opts = {}) {
     pv.style.maxHeight = '0px';
     pv.setAttribute('inert', '');
     rc.replaceChildren();
+    off.replaceChildren();
     view = null;
     renderCollapsedActions();
     if (hadFocus) act.querySelector('button').focus();
@@ -319,7 +333,8 @@ export function createReviewSheet(item, version, opts = {}) {
     if (sheet || done) return;
     const sheetRc = h('div', { class: 'rv-rc' });
     const sheetErr = h('p', { class: 'rv-err', role: 'alert' });
-    const target = { rc: sheetRc, err: sheetErr, buttons: [] };
+    const sheetOff = h('div', { class: 'rv-off' });
+    const target = { rc: sheetRc, err: sheetErr, off: sheetOff, note: null, buttons: [] };
     const subtitle = verifier ? `Version ${version.number}, verified by ${verifier}` : `Version ${version.number}`;
     const close = h('button', { type: 'button', class: 'btn bs', onclick: () => { if (sheet) sheet.close(); } }, 'Close');
     const content = h('div', { class: 'rv-msheet' },
@@ -328,7 +343,8 @@ export function createReviewSheet(item, version, opts = {}) {
         h('p', { class: 'rv-meta mu' }, subtitle),
         preview(),
         sheetRc,
-        sheetErr),
+        sheetErr,
+        sheetOff),
       h('div', { class: 'rv-mact' }, close, ...actionButtons(target)));
     view = target;
     sheet = openBottomSheet(content, {
@@ -363,6 +379,14 @@ export function createReviewSheet(item, version, opts = {}) {
     if (destroyed || done) return false;
     if (expanded || sheet) return true;
     return [...card.querySelectorAll('textarea')].some((t) => t.value.trim() !== '');
+  };
+
+  // The page tells the card when the connection changes (spec 11). Idempotent; ignored once destroyed.
+  card.setOnline = (value) => {
+    const next = value !== false;
+    if (destroyed || next === online) return;
+    online = next;
+    refreshButtons();
   };
 
   // Opens the review from outside (a bead click): desktop expands and moves focus to the title, mobile opens the

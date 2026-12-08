@@ -10,11 +10,11 @@ import { collection, doc, getDoc, onSnapshot, orderBy, query, serverTimestamp, u
 import { normalizeDriveUrl, validateInputRequest, validateInputSubmission } from '../domain/validate.js';
 import { activityText } from '../domain/format.js';
 import { recipientsFor } from '../domain/notify.js';
-import { AppError, friendlyMessage, reportError, toAppError } from '../core/errors.js';
+import { AppError, friendlyMessage } from '../core/errors.js';
 import { trackWrite } from '../core/connection.js';
 import {
-  activityData, createStamps, ensureOnline, fail, invalid, isId, isPermissionDenied, lower, me, runWorkflowTx, stamps,
-  writeNotifications,
+  activityData, createStamps, ensureOnline, fail, invalid, isId, isPermissionDenied, listenerError, lower, me,
+  runWorkflowTx, stamps, writeNotifications,
 } from './workflow.js';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -94,11 +94,7 @@ export function watchInputs(db, cb, onError) {
   return onSnapshot(
     q,
     (snap) => cb(snap.docs.map((d) => ({ id: d.id, ...d.data({ serverTimestamps: 'estimate' }) }))),
-    (err) => {
-      const appErr = toAppError(err);
-      if (appErr.code === 'unknown') reportError(err, { view: 'inputs: watch' });
-      if (onError) onError(appErr);
-    },
+    listenerError(onError, 'inputs: watch'),
   );
 }
 

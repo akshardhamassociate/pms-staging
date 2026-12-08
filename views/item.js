@@ -12,6 +12,7 @@ import { CLIENT_STAGES } from '../domain/stages.js';
 import { asDate, formatShortDate } from '../domain/format.js';
 import { normalizeDriveUrl } from '../domain/validate.js';
 import { friendlyMessage } from '../core/errors.js';
+import { watchOnline } from '../core/connection.js';
 import {
   ANNOUNCE, canAct, codeOf, createTeamGuard, reviewCalls, reviewCtx, undoDecision, verifiedByName,
 } from './reviewActions.js';
@@ -183,6 +184,7 @@ export function renderItem(main, deps, itemId) {
       announce: false, // announced once from liveEl
       now,
       verifiedByName: want.verifier,
+      online: onlineWatch.online(), // spec 11: Approve, Verify and Send are disabled offline
       onApprove: () => act(rec, 'approve', calls.approve),
       onRequestChanges: (note) => act(rec, 'requestChanges', () => calls.requestChanges(note)),
       onVerify: () => act(rec, 'verify', calls.verify),
@@ -419,6 +421,9 @@ export function renderItem(main, deps, itemId) {
   main.replaceChildren(page);
   layoutPage();
   let offLayout = () => {};
+  // Spec 11: the review card's transaction actions follow the connection (deps.isOnline in tests).
+  const onlineWatch = watchOnline(deps, (online) => { if (card && card.el) card.el.setOnline(online); });
+  unsubs.push(() => onlineWatch.stop());
   if (!notFound) {
     for (const body of [headBody, versionsBody, activityBody]) slowHint(body);
     unsubs.push(data.watchItems(db, onItems, onItemsError));

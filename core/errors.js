@@ -12,8 +12,13 @@ export class AppError extends Error {
   }
 }
 
+// Spec 11 keeps the approvals wording for Approve, Verify and Request changes; every other action that needs a
+// connection (submit input, move, create, accept, send for review, remind, undo) says the general one.
+export const OFFLINE_APPROVALS = "You're offline. Approvals need a connection.";
+export const OFFLINE_ACTION = "You're offline. This needs a connection.";
+
 const COPY = {
-  offline: "You're offline. Approvals need a connection.",
+  offline: OFFLINE_ACTION,
   already_decided: 'This was already decided. Refresh to see the latest.',
   item_changed: 'This item just changed. Refresh to see the latest.',
   no_access: "This account doesn't have access. Ask Akshardham Associates to add you.",
@@ -24,19 +29,26 @@ const COPY = {
   loading: 'Still loading. Try again in a moment.',
 };
 
-export function friendlyMessage(code, action) {
+/** The friendly copy for `code`. approval: true for Approve, Verify and Request changes (their offline wording). */
+export function friendlyMessage(code, action, { approval = false } = {}) {
+  if (code === 'offline' && approval) return OFFLINE_APPROVALS;
   if (Object.hasOwn(COPY, code)) return COPY[code];
   if (action) return `Couldn't ${action}. Check your connection and try again.`;
   return 'Something went wrong. Please try again.';
 }
 
-/** Maps any thrown value to an AppError. profileActive === false means the user's profile is gone or inactive. */
-export function toAppError(err, { profileActive } = {}) {
+/**
+ * Maps any thrown value to an AppError. profileActive === false means the user's profile is gone or inactive.
+ * listener: true for a live listener's error. There failed-precondition means a missing or still-building index (not a
+ * changed item, which only a transaction can see), so it is 'unknown': "Couldn't load ...", and reported.
+ */
+export function toAppError(err, { profileActive, listener = false } = {}) {
   if (err instanceof AppError) return err;
   const raw = err && typeof err === 'object' ? String(err.code || '') : '';
   const code = raw.replace(/^firestore\//, '');
   let mapped = 'unknown';
   if (code === 'permission-denied' && profileActive === false) mapped = 'no_access';
+  else if (code === 'failed-precondition' && listener) mapped = 'unknown';
   else if (code === 'failed-precondition' || code === 'aborted') mapped = 'item_changed';
   else if (code === 'unavailable') mapped = 'offline';
   return new AppError(mapped, err && err.message ? String(err.message) : undefined, { cause: err });

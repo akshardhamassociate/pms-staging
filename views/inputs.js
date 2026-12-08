@@ -1,22 +1,22 @@
-// Inputs: every input request with its status. The approver can remind on open inputs; the coordinator submits her
-// own open inputs (Google Drive link and an optional note) in a form under the row (desktop) or in a bottom sheet
-// (mobile). #/inputs?submit=<id> opens that form. Data comes in through deps.data. Returns cleanup();
+// Inputs: every input request with its status. The approver can remind on open inputs; the owner (any client role)
+// submits their own open inputs (Google Drive link and an optional note) in a form under the row (desktop) or in a
+// bottom sheet (mobile). #/inputs?submit=<id> opens that form. Data comes in through deps.data. Returns cleanup();
 // cleanup.setProfile(profile) applies a live profile change in place.
 import { h, placeChildren, trackUnsaved } from '../ui/dom.js';
 import { skeleton } from '../ui/skeleton.js';
 import { showToast } from '../ui/toast.js';
 import { openBottomSheet } from '../ui/bottomSheet.js';
 import { normalizeDriveUrl, validateInputSubmission } from '../domain/validate.js';
-import { friendlyMessage } from '../core/errors.js';
+import { OFFLINE_ACTION, friendlyMessage } from '../core/errors.js';
+import { watchOnline } from '../core/connection.js';
 import { codeOf, createTeamGuard, reviewCtx } from './reviewActions.js';
-import { firstNameOf, inputMessage, inputStatus, orderInputs } from './labels.js';
+import { canSubmitInput, firstNameOf, inputMessage, inputStatus, orderInputs } from './labels.js';
 
 const SLOW_MS = 10000; // spec 12.4
 const DAY_MS = 24 * 60 * 60 * 1000;
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000; // IST has no daylight saving
 const SUBMIT_ACTION = 'submit the input';
 
-const lower = (v) => String(v == null ? '' : v).trim().toLowerCase();
 const alertEl = (text, cls = 'ov-err') => h('p', { class: cls, role: 'alert' }, text);
 
 /** Milliseconds from `date` to the next midnight in IST. Always > 0. */
@@ -50,10 +50,14 @@ export function renderInputs(main, deps) {
     return t;
   };
 
+  // Spec 11: submitting is a transaction, so the form's Submit is disabled offline with the note (deps.isOnline in
+  // tests). Typing and Cancel still work.
+  const onlineWatch = watchOnline(deps, () => { for (const rec of forms.values()) refreshSend(rec); });
+  unsubs.push(() => onlineWatch.stop());
+
   // ------------------------------------------------------------ rules for this user
   const canRemind = (input) => role === 'approver' && input.status === 'open';
-  const canSubmit = (input) => role === 'coordinator' && input.status === 'open'
-    && lower(input.ownerEmail) !== '' && lower(input.ownerEmail) === lower(profile.email);
+  const canSubmit = (input) => canSubmitInput(profile, input); // the owner, whatever their client role
 
   const ownerName = (email) => firstNameOf(team.users, email);
   // Status labels by the IST calendar (views/labels.js).
@@ -201,7 +205,7 @@ export function renderInputs(main, deps) {
     const cancelBtn = h('button', { type: 'button', class: mobile ? 'btn bs btn-block' : 'btn bs' }, 'Cancel');
     const rec = {
       id: row.id, el: null, content: null, sheet: null, url, note, urlErr, noteErr, err, send, busy: false,
-      controls: [url, note, send, cancelBtn],
+      controls: [url, note, send, cancelBtn], offNote: h('p', { class: 'ip-offline', role: 'status' }, OFFLINE_ACTION),
     };
     url.addEventListener('input', () => setFieldError(rec, 'driveUrl', null));
     note.addEventListener('input', () => setFieldError(rec, 'note', null));
@@ -218,6 +222,7 @@ export function renderInputs(main, deps) {
     h('label', { class: 'lbl', for: noteId }, 'Note (optional)'), note, noteErr,
     err,
     h('div', { class: 'in-fact' }, send, cancelBtn));
+    refreshSend(rec);
     trackUnsaved(rec.el); // Task 15: a typed link or note is unsaved work until it is submitted (the form then closes)
     rec.content = mobile
       ? h('div', { class: 'in-msheet' }, h('p', { class: 'disp in-mtitle' }, String(row.input.title || '')), rec.el)
@@ -236,6 +241,15 @@ export function renderInputs(main, deps) {
     rec.busy = busy;
     for (const c of rec.controls) c.disabled = busy;
     rec.el.setAttribute('aria-busy', busy ? 'true' : 'false');
+    refreshSend(rec);
+  }
+
+  // Submit is disabled while sending or offline; the offline note sits under the form's message line.
+  function refreshSend(rec) {
+    const offline = !onlineWatch.online();
+    rec.send.disabled = rec.busy || offline;
+    if (offline && !rec.offNote.isConnected) rec.err.after(rec.offNote);
+    if (!offline) rec.offNote.remove();
   }
 
   function openForm(id) {
@@ -278,7 +292,7 @@ export function renderInputs(main, deps) {
   }
 
   async function send_(rec) {
-    if (rec.busy || destroyed) return;
+    if (rec.busy || destroyed || !onlineWatch.online()) return; // disabled offline: nothing is sent
     const driveUrl = rec.url.value;
     const note = rec.note.value;
     const errors = validateInputSubmission({ driveUrl, note });

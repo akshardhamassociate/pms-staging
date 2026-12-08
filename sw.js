@@ -6,7 +6,7 @@
 // background and waits; the app's Refresh button sends 'skipWaiting' to switch over.
 /* global self, caches, fetch, Request, Response */
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 const CACHE_PREFIX = 'pms-shell-';
 
 // The app shell. A unit test fails if a module, stylesheet or icon is missing here or a listed file does not exist.
@@ -65,6 +65,16 @@ const PRECACHE = [
   'icons/icon-192.png',
   'icons/icon-512.png',
   'icons/icon-maskable-512.png',
+];
+
+// Third-party files the app cannot start without: the Firebase SDK of index.html's import map and the icons CSS.
+// Precached at install (CORS, best effort: a CDN hiccup must not block a new version), so the app opens offline from
+// the second visit. A unit test checks this list against index.html. The Google Fonts CSS stays runtime (below).
+const PRECACHE_CDN = [
+  'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js',
+  'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js',
+  'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js',
+  'https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.55.0/dist/tabler-icons.min.css',
 ];
 
 // Versioned third-party files (the version is in the URL): cache-first, cached the first time they are used.
@@ -157,9 +167,11 @@ async function staleWhileRevalidate(event, request) {
 
 self.addEventListener('install', (event) => {
   // No skipWaiting here: the new version waits until the user taps Refresh (or every tab is closed).
-  event.waitUntil(caches.open(cacheName()).then((cache) => cache.addAll(
-    PRECACHE.map((path) => new Request(new URL(path, scope()).href, { cache: 'reload' })),
-  )));
+  event.waitUntil(caches.open(cacheName()).then((cache) => Promise.all([
+    cache.addAll(PRECACHE.map((path) => new Request(new URL(path, scope()).href, { cache: 'reload' }))),
+    // Versioned URLs, so the browser's HTTP cache may answer. A failure leaves them to the runtime cache-first route.
+    cache.addAll(PRECACHE_CDN.map((url) => new Request(url, { mode: 'cors', credentials: 'omit' }))).catch(() => {}),
+  ])));
 });
 
 self.addEventListener('activate', (event) => {

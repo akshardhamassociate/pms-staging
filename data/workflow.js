@@ -45,6 +45,20 @@ export function fail(err, view) {
 }
 
 /**
+ * The error callback of every live listener (items, inputs, feeds). Every error reaches onError as an AppError
+ * (toAppError with listener: true, so a missing or still-building index is 'unknown', never item_changed). Unexpected
+ * ones (code 'unknown') are reported with `view`; offline is not. A permission-denied while signing out is not
+ * reported either: reportError skips the write once nobody is signed in.
+ */
+export function listenerError(onError, view) {
+  return (err) => {
+    const appErr = toAppError(err, { listener: true });
+    if (appErr.code === 'unknown') reportError(err, { view });
+    if (onError) onError(appErr);
+  };
+}
+
+/**
  * The activity record for a workflow action. Actor name and team are copied from the signed-in user's profile (the
  * rules check them against users/{email}). `target` is { itemId } or { inputId }.
  */

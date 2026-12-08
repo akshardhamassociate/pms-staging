@@ -2,7 +2,7 @@
 // steps (spec 16) bump APP_VERSION here and in sw.js, then raise meta/app.latestAppVersion after the deploy.
 import { doc as firestoreDoc, getDoc as firestoreGetDoc } from 'firebase/firestore';
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.0.1';
 export const VERSION_CHECK_GAP_MS = 60000;
 export const FORCED_RELOAD_KEY = 'pms.forcedReload';
 

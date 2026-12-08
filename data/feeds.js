@@ -5,21 +5,11 @@
 // where('clientVisible', '==', true) unless the role is internal (admin, internal); a missing or unknown role is
 // treated as a client role.
 import { collection, limit as limitTo, onSnapshot, orderBy, query, where } from 'firebase/firestore';
-import { reportError, toAppError } from '../core/errors.js';
-import { badIdListener, isId } from './workflow.js';
+import { badIdListener, isId, listenerError } from './workflow.js';
 
 const INTERNAL_ROLES = ['admin', 'internal'];
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 500;
-
-/** Listener errors: unexpected ones (code 'unknown') are reported; every error reaches onError as an AppError. */
-function listenerError(onError, view) {
-  return (err) => {
-    const appErr = toAppError(err);
-    if (appErr.code === 'unknown') reportError(err, { view });
-    if (onError) onError(appErr);
-  };
-}
 
 const rows = (snap) => snap.docs.map((d) => ({ id: d.id, ...d.data({ serverTimestamps: 'estimate' }) }));
 

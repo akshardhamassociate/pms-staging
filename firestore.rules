@@ -60,8 +60,6 @@ service cloud.firestore {
     function isInternal()    { return isActive() && role() in ['admin', 'internal']; }
     function isApprover()    { return isActive() && role() == 'approver'; }
     function isBridge()      { return isActive() && role() == 'bridge'; }
-    function isCoordinator() { return isActive() && role() == 'coordinator'; }
-    function isClient()      { return isActive() && role() in ['approver', 'bridge', 'coordinator']; }
 
     // The write stamps updatedAt with the server time and updatedBy with the caller.
     function stampOk() {

@@ -9,6 +9,10 @@ const GENERIC = "Couldn't sign in. Check your connection and try again.";
 const messageOf = (err) => (err instanceof AuthMessageError ? err.message : GENERIC);
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Final review item 12: a popup that never opened leaves "Signing you in" forever (spec 12.4: no spinner longer than
+// 10 seconds without a message), so after 10 s a hint says what to do, with a way back to the sign-in buttons.
+const GOOGLE_HINT_MS = 10000;
+const GOOGLE_HINT = 'Still waiting for Google. If no window opened, allow pop-ups for this site and try again.';
 const IOS_RE = /iPhone|iPad|iPod/;
 
 /**
@@ -36,20 +40,43 @@ export function renderSignIn(root, { onGoogle, onEmail, window: win = globalThis
   const googleIcon = () => h('i', { class: 'ti ti-brand-google', 'aria-hidden': 'true' });
   const googleLabel = h('span', null, 'Continue with Google');
   const googleBtn = h('button', { type: 'button', class: 'auth-btn auth-btn-white', 'data-testid': 'google' }, googleIcon(), googleLabel);
+  let attempt = 0; // the current Google attempt; an older one that ends later leaves the screen alone
+  let hintTimer = null;
+  const backBtn = h('button', { type: 'button', class: 'auth-link' }, 'Back to sign-in');
+  const googleHint = h('div', { class: 'auth-msg auth-hint mu', role: 'status', 'data-testid': 'google-hint' },
+    h('p', null, GOOGLE_HINT), backBtn);
+  const stopHint = () => {
+    if (hintTimer !== null) { clearTimeout(hintTimer); hintTimer = null; }
+    googleHint.remove();
+  };
+  const resetGoogle = () => {
+    stopHint();
+    googleBusy = false;
+    googleBtn.removeAttribute('aria-busy');
+    googleBtn.replaceChildren(googleIcon(), h('span', null, 'Continue with Google'));
+  };
+  backBtn.addEventListener('click', () => {
+    attempt += 1; // the waiting attempt no longer owns the button (a late success still signs the user in)
+    resetGoogle();
+    googleBtn.focus();
+  });
   googleBtn.addEventListener('click', async () => {
     if (googleBusy) return;
     googleBusy = true;
+    const mine = ++attempt;
     showError('');
     googleBtn.setAttribute('aria-busy', 'true');
     googleBtn.replaceChildren(h('i', { class: 'ti ti-loader-2 spin', 'aria-hidden': 'true' }), h('span', null, 'Signing you in'));
+    hintTimer = setTimeout(() => {
+      hintTimer = null;
+      if (mine === attempt && googleBusy && googleBtn.isConnected) googleBtn.after(googleHint);
+    }, GOOGLE_HINT_MS);
     try {
       await onGoogle();
     } catch (err) {
-      showError(messageOf(err));
+      if (mine === attempt) showError(messageOf(err));
     } finally {
-      googleBusy = false;
-      googleBtn.removeAttribute('aria-busy');
-      googleBtn.replaceChildren(googleIcon(), h('span', null, 'Continue with Google'));
+      if (mine === attempt) resetGoogle();
     }
   });
 

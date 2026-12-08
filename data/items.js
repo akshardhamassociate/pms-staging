@@ -17,11 +17,11 @@ import {
 } from '../domain/validate.js';
 import { activityText } from '../domain/format.js';
 import { recipientsFor } from '../domain/notify.js';
-import { AppError, reportError, toAppError } from '../core/errors.js';
+import { AppError } from '../core/errors.js';
 import { trackWrite } from '../core/connection.js';
 import {
-  activityData, badIdListener, clean, createStamps, ensureOnline, fail as failAs, invalid, isId, lower, me,
-  runWorkflowTx, stamps, writeNotifications,
+  activityData, badIdListener, clean, createStamps, ensureOnline, fail as failAs, invalid, isId, listenerError, lower,
+  me, runWorkflowTx, stamps, writeNotifications,
 } from './workflow.js';
 
 const UNDO_WINDOW_MS = 2 * 60 * 1000;
@@ -107,13 +107,6 @@ function runWorkflow(ctx, action, plan) {
     const p = await plan(tx, activityRef);
     if (p) writePlan(tx, ctx, activityRef, p);
   });
-}
-
-function listenerError(onError, view) {
-  return (err) => {
-    reportError(err, { view });
-    if (onError) onError(toAppError(err));
-  };
 }
 
 // ------------------------------------------------------------------ reads

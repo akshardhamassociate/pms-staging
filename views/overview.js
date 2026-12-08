@@ -11,6 +11,8 @@ import { createTimeline } from '../ui/timeline.js';
 import { formatYmdShort, greetingWord, msToNextGreeting } from '../domain/format.js';
 import { nextMilestone } from '../data/feeds.js';
 import { friendlyMessage } from '../core/errors.js';
+import { watchOnline } from '../core/connection.js';
+import { canSubmitInput } from './labels.js';
 import {
   ANNOUNCE, canAct, codeOf, createTeamGuard, reviewCalls, reviewCtx, turnStateFor, undoDecision, verifiedByName,
 } from './reviewActions.js';
@@ -231,6 +233,7 @@ export function renderOverview(main, deps) {
       announce: false, // announced once from liveEl (D36)
       now,
       verifiedByName: want.verifier,
+      online: onlineWatch.online(), // spec 11: Approve, Verify and Send are disabled offline
       onApprove: () => act(rec, 'approve', calls.approve),
       onRequestChanges: (note) => act(rec, 'requestChanges', () => calls.requestChanges(note)),
       onVerify: () => act(rec, 'verify', calls.verify),
@@ -409,8 +412,7 @@ export function renderOverview(main, deps) {
       inputsBody.replaceChildren();
       checklist = createChecklist(cklSlot, {
         canRemind: () => role === 'approver',
-        canSubmit: (input) => role === 'coordinator'
-          && String(input.ownerEmail || '').toLowerCase() === String(profile.email || '').toLowerCase(),
+        canSubmit: (input) => canSubmitInput(profile, input), // the owner, whatever their client role
         onRemind: (input) => {
           const blocked = team.blocked();
           if (blocked) return Promise.reject(blocked); // toast: "Still loading. Try again in a moment."
@@ -489,6 +491,11 @@ export function renderOverview(main, deps) {
   main.replaceChildren(page);
   for (const body of [trackSlot, turn ? turnBody : null, inputsBody, activityBody]) if (body) slowHint(body);
 
+  // Spec 11: the review cards' transaction actions follow the connection (deps.isOnline in tests).
+  const onlineWatch = watchOnline(deps, (online) => {
+    for (const rec of cards.values()) if (rec.el) rec.el.setOnline(online);
+  });
+  unsubs.push(() => onlineWatch.stop());
   unsubs.push(data.watchItems(db, onItems, onItemsError));
   unsubs.push(data.watchMilestones(db, onMilestones, (err) => {
     if (!destroyed && !trackSection.querySelector(':scope > .ov-err')) trackSection.appendChild(loadError(err, 'the next milestone'));

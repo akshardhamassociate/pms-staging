@@ -148,3 +148,50 @@ export function isOnline() {
   if (current) return current.isOnline();
   return typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' ? navigator.onLine : true;
 }
+
+const ONLINE_POLL_MS = 3000;
+
+/**
+ * Watches whether transactions can run (spec 11): deps.isOnline (tests) or isOnline() above, re-checked on the
+ * browser's online/offline events (at once and again right after, as the connection tracker may handle the same event
+ * after this watch) and every 3 s (the connection state can change without a browser event, for example when the
+ * server answers again). cb(online) runs on a change. Returns { online(), stop() }. Used by the internal panel and the
+ * client pages (review actions, submit input).
+ */
+export function watchOnline(deps, cb) {
+  const check = (deps && deps.isOnline) || isOnline;
+  let online = !!check();
+  let stopped = false;
+  const update = () => {
+    if (stopped) return;
+    const next = !!check();
+    if (next === online) return;
+    online = next;
+    cb(online);
+  };
+  const recheck = new Set();
+  const onEvent = () => {
+    update();
+    const t = setTimeout(() => { recheck.delete(t); update(); }, 0);
+    recheck.add(t);
+  };
+  const win = typeof window !== 'undefined' ? window : null;
+  if (win) {
+    win.addEventListener('online', onEvent);
+    win.addEventListener('offline', onEvent);
+  }
+  const timer = setInterval(update, ONLINE_POLL_MS);
+  return {
+    online: () => online,
+    stop() {
+      stopped = true;
+      clearInterval(timer);
+      for (const t of recheck) clearTimeout(t);
+      recheck.clear();
+      if (win) {
+        win.removeEventListener('online', onEvent);
+        win.removeEventListener('offline', onEvent);
+      }
+    },
+  };
+}

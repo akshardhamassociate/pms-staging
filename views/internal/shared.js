@@ -2,16 +2,15 @@
 // disables transaction actions offline (spec 11), labelled form fields with inline errors, and the list editor.
 import { h, placeChildren, setUnsaved, trackUnsaved } from '../../ui/dom.js';
 import { showToast } from '../../ui/toast.js';
-import { friendlyMessage } from '../../core/errors.js';
+import { OFFLINE_ACTION, friendlyMessage } from '../../core/errors.js';
 import { codeOf } from '../reviewActions.js';
-import { isOnline as connectionIsOnline } from '../../core/connection.js';
+import { watchOnline } from '../../core/connection.js';
 import { CLIENT_STAGES, INTERNAL_STAGES } from '../../domain/stages.js';
 
-export const OFFLINE_NOTE = "You're offline. Approvals need a connection.";
+export const OFFLINE_NOTE = OFFLINE_ACTION; // Move to, Create item, Send for review, Create request, Accept (spec 11)
 export const SAVED = 'Saved.';
 export const SAVED_OFFLINE = "Saved. It will sync when you're back online.";
 export const SLOW_MS = 10000; // spec 12.4
-const ONLINE_POLL_MS = 3000;
 
 const REVIEW_LABEL = {
   none: 'Not sent',
@@ -64,40 +63,11 @@ export function subNav(active, navigate) {
     })));
 }
 
+// The online watch now lives in core/connection.js (the client pages use it too); re-exported for the panel views.
+export { watchOnline };
+
 /** The note shown next to a control that is disabled offline. */
 export const offlineNote = () => h('p', { class: 'ip-offline', role: 'status' }, OFFLINE_NOTE);
-
-/**
- * Watches whether transactions can run: deps.isOnline (tests) or the connection module, re-checked on the browser's
- * online/offline events and every 3 s (the connection state can change without a browser event, for example when
- * the server answers again). cb(online) runs on a change. Returns { online(), stop() }.
- */
-export function watchOnline(deps, cb) {
-  const check = deps.isOnline || connectionIsOnline;
-  let online = !!check();
-  const update = () => {
-    const next = !!check();
-    if (next === online) return;
-    online = next;
-    cb(online);
-  };
-  const win = typeof window !== 'undefined' ? window : null;
-  if (win) {
-    win.addEventListener('online', update);
-    win.addEventListener('offline', update);
-  }
-  const timer = setInterval(update, ONLINE_POLL_MS);
-  return {
-    online: () => online,
-    stop() {
-      clearInterval(timer);
-      if (win) {
-        win.removeEventListener('online', update);
-        win.removeEventListener('offline', update);
-      }
-    },
-  };
-}
 
 let uid = 0;
 export const nextId = (prefix) => `${prefix}-${++uid}`;

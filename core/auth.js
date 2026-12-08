@@ -4,10 +4,14 @@ import {
   GoogleAuthProvider, createUserWithEmailAndPassword, isSignInWithEmailLink, onAuthStateChanged, sendSignInLinkToEmail,
   signInWithEmailAndPassword, signInWithEmailLink, signInWithPopup, signOut,
 } from 'firebase/auth';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { clearIndexedDbPersistence, doc, onSnapshot, terminate } from 'firebase/firestore';
 import { reportError } from './errors.js';
 
+// The email a sign-in link was sent to, kept for when the link is opened. Live (/pms/) and staging (/pms-staging/)
+// share one origin, so each app has its own key (final review item 11). EMAIL_STORAGE_KEY is the old shared key: it
+// is read once as a fallback, for a link requested before 1.0.1, and cleared with the app's own key.
 export const EMAIL_STORAGE_KEY = 'pms.emailForSignIn';
+export const emailStorageKey = (basePath) => `${EMAIL_STORAGE_KEY}:${basePath}`;
 
 const GENERIC = "Couldn't sign in. Check your connection and try again.";
 const EXPIRED = 'This sign-in link has expired or was already used. Request a new one.';
@@ -42,14 +46,19 @@ export function isEmailMismatch(err) {
 function defaultStorage() {
   try { return globalThis.localStorage || null; } catch { return null; }
 }
-function readStored(storage) {
-  try { return storage ? storage.getItem(EMAIL_STORAGE_KEY) : null; } catch { return null; }
+function readStored(storage, basePath) {
+  try {
+    if (!storage) return null;
+    return storage.getItem(emailStorageKey(basePath)) || storage.getItem(EMAIL_STORAGE_KEY);
+  } catch { return null; }
 }
-function writeStored(storage, email) {
-  try { if (storage) storage.setItem(EMAIL_STORAGE_KEY, email); } catch { /* storage unavailable: the app will ask for the email */ }
+function writeStored(storage, basePath, email) {
+  try { if (storage) storage.setItem(emailStorageKey(basePath), email); } catch { /* storage unavailable: the app will ask for the email */ }
 }
-function clearStored(storage) {
-  try { if (storage) storage.removeItem(EMAIL_STORAGE_KEY); } catch { /* ignore */ }
+function clearStored(storage, basePath) {
+  for (const key of [emailStorageKey(basePath), EMAIL_STORAGE_KEY]) {
+    try { if (storage) storage.removeItem(key); } catch { /* ignore */ }
+  }
 }
 
 /** Popup sign-in on every device. Resolves quietly when the user closes the popup. */
@@ -73,7 +82,7 @@ export async function sendEmailLink(auth, email, basePath, options = {}) {
   } catch (err) {
     throw new AuthMessageError(authErrorMessage(err) || GENERIC, { cause: err });
   }
-  writeStored(storage, normalized);
+  writeStored(storage, basePath, normalized);
 }
 
 function stripLinkParams(options) {
@@ -83,13 +92,15 @@ function stripLinkParams(options) {
 }
 
 /**
- * Finishes an email-link sign-in when href is a sign-in link. Uses the stored email, otherwise asks through
- * options.askEmail() (a promise of the email). Returns true when it signed in, false when href is not a link.
+ * Finishes an email-link sign-in when href is a sign-in link. Uses the email stored for options.basePath (the app's
+ * base path; '/' when not given, as locally), otherwise asks through options.askEmail() (a promise of the email).
+ * Returns true when it signed in, false when href is not a link.
  */
 export async function completeEmailLinkSignIn(auth, href, options = {}) {
   if (!isSignInWithEmailLink(auth, href)) return false;
   const storage = options.storage === undefined ? defaultStorage() : options.storage;
-  let email = lower(readStored(storage));
+  const basePath = options.basePath || '/';
+  let email = lower(readStored(storage, basePath));
   if (!email) {
     if (!options.askEmail) return false;
     email = lower(await options.askEmail());
@@ -100,22 +111,34 @@ export async function completeEmailLinkSignIn(auth, href, options = {}) {
     const code = err && err.code;
     if (code === 'auth/invalid-email') {
       // D28: forget the wrong email so the next attempt (or a reload) asks for it; the link stays in the URL.
-      clearStored(storage);
+      clearStored(storage, basePath);
       throw new AuthMessageError(MISMATCH, { cause: err, reason: 'email_mismatch' });
     }
     if (code === 'auth/invalid-action-code' || code === 'auth/expired-action-code') {
-      clearStored(storage);
+      clearStored(storage, basePath);
       stripLinkParams(options);
     }
     throw new AuthMessageError(authErrorMessage(err), { cause: err });
   }
-  clearStored(storage);
+  clearStored(storage, basePath);
   stripLinkParams(options);
   return true;
 }
 
 export function signOutUser(auth) {
   return signOut(auth);
+}
+
+/**
+ * Final review item 5: after a sign-out, the next person on this device must not find the last user's data in the
+ * local Firestore cache. Terminates Firestore, then clears its IndexedDB persistence. Never throws: a failure (another
+ * tab still holds the cache, no IndexedDB) is ignored. The caller reloads afterwards, as `db` is no longer usable.
+ */
+export async function clearLocalCache(db, {
+  terminate: stop = terminate, clearPersistence = clearIndexedDbPersistence,
+} = {}) {
+  try { await stop(db); } catch { /* ignore */ }
+  try { await clearPersistence(db); } catch { /* ignore */ }
 }
 
 /**

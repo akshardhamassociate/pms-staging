@@ -8,13 +8,15 @@ import { showToast } from '../../ui/toast.js';
 import { normalizeDriveUrl, validateInputRequest } from '../../domain/validate.js';
 import { friendlyMessage } from '../../core/errors.js';
 import { codeOf, createTeamGuard, reviewCtx } from '../reviewActions.js';
-import { firstNameOf, inputMessage, inputStatus, orderInputs } from '../labels.js';
+import { INPUT_OWNER_ROLES, firstNameOf, inputMessage, inputStatus, orderInputs } from '../labels.js';
 import {
   SAVED, SAVED_OFFLINE, SLOW_MS, fieldRow, offlineNote, selectEl, showErrors, subNav, textArea, textInput,
   watchOnline,
 } from './shared.js';
 
-const OWNER_ROLES = { approver: 'Approver', bridge: 'Bridge', coordinator: 'Coordinator' };
+// The owner list offers exactly the roles that can own and submit an input (views/labels.js INPUT_OWNER_ROLES, which
+// a test checks against firestore.rules inputOwnerOk).
+const ROLE_LABEL = { approver: 'Approver', bridge: 'Bridge', coordinator: 'Coordinator' };
 const DESCRIPTION_MSG = 'Keep the description under 2,000 characters';
 const INACTIVE_MSG = 'The current owner is no longer active. Choose a new owner to save changes.';
 const KEYS = ['title', 'description', 'dueDate', 'ownerEmail'];
@@ -26,8 +28,8 @@ const alertEl = (text, cls = 'ov-err') => h('p', { class: cls, role: 'alert' }, 
 /** [email, 'Pranjal (Coordinator)'] for every active client user, by label. */
 function ownerOptions(users) {
   return (users || [])
-    .filter((u) => u && u.active === true && Object.hasOwn(OWNER_ROLES, u.role) && lower(u.email))
-    .map((u) => [lower(u.email), `${firstNameOf([u], u.email)} (${OWNER_ROLES[u.role]})`])
+    .filter((u) => u && u.active === true && INPUT_OWNER_ROLES.includes(u.role) && lower(u.email))
+    .map((u) => [lower(u.email), `${firstNameOf([u], u.email)} (${ROLE_LABEL[u.role]})`])
     .sort((a, b) => a[1].localeCompare(b[1]));
 }
 

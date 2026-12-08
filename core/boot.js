@@ -7,6 +7,7 @@ import { renderNoAccess } from '../views/noAccess.js';
 import { renderSetupNotFinished } from '../views/setup.js';
 import { renderAccountError } from '../views/accountError.js';
 import { AuthMessageError, isEmailMismatch } from './auth.js';
+import { reportError } from './errors.js';
 import { createRouter } from './router.js';
 import { h } from '../ui/dom.js';
 import { prefersReducedMotion } from '../ui/motion.js';
@@ -186,7 +187,8 @@ export async function boot(deps) {
       return answer;
     };
     try {
-      await deps.completeEmailLinkSignIn(auth, deps.location.href, { askEmail });
+      // basePath: live and staging share one origin, so each keeps its own stored email.
+      await deps.completeEmailLinkSignIn(auth, deps.location.href, { askEmail, basePath: env.basePath });
       break;
     } catch (err) {
       if (isEmailMismatch(err) && (attempt === 0 || asked)) {
@@ -200,7 +202,21 @@ export async function boot(deps) {
 
   let stopConnection = null;
   const stopConnectionWatch = () => { if (stopConnection) { stopConnection(); stopConnection = null; } };
-  const signOut = () => deps.signOutUser(auth);
+  // Sign out, then (final review item 5) clear this device's Firestore cache and reload, so a fresh app instance starts
+  // with nothing of the last user's data. A failed sign-out changes nothing; it is reported, as before (it used to reach
+  // the global unhandled-rejection handler).
+  const signOut = async () => {
+    try {
+      await deps.signOutUser(auth);
+    } catch (err) {
+      reportError(err, { view: 'sign out' });
+      return;
+    }
+    if (!deps.clearLocalCache) return;
+    await deps.clearLocalCache(db);
+    if (deps.reload) deps.reload();
+    else deps.win.location.reload();
+  };
 
   // New-version check (spec 12.8): meta/app is readable by active users only, so it runs while the session is ready.
   let versionWatcher = null;
