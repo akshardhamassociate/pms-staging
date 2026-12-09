@@ -313,15 +313,20 @@ export function renderInternalItems(main, deps) {
   // ------------------------------------------------------------ page
   const pageTitle = h('h1', { class: 'pg-title', tabindex: '-1' }, 'Internal');
   const teamErr = alertEl('', 'ov-err ov-team-err');
-  const newBtn = h('button', { type: 'button', class: 'btn bp', onclick: () => navigate('#/internal/items/new') }, 'New item');
+  const sendDocBtn = h('button', { type: 'button', class: 'btn bp', onclick: () => navigate('#/internal/send') }, 'Send a document');
+  const newBtn = h('button', { type: 'button', class: 'btn bs', onclick: () => navigate('#/internal/items/new') }, 'New item');
   const note = offlineNote();
-  const toolbar = h('div', { class: 'ip-toolbar' }, h('h2', { class: 'ov-h' }, 'Items'), newBtn);
+  const toolbar = h('div', { class: 'ip-toolbar' }, h('h2', { class: 'ov-h' }, 'Items'),
+    h('div', { class: 'ip-tact' }, sendDocBtn, newBtn));
   const tbody = h('tbody', { role: 'rowgroup' });
   const table = h('table', { class: 'ip-table', role: 'table' },
     h('thead', { role: 'rowgroup' }, h('tr', { role: 'row' }, COLUMNS.map((c) => h('th', { scope: 'col', role: 'columnheader' },
       c === 'Actions' ? h('span', { class: 'sr-only' }, c) : c)))),
     tbody);
-  const emptyEl = emptyState({ title: 'No items yet.', actionLabel: 'New item', onAction: () => navigate('#/internal/items/new') });
+  const emptyEl = emptyState({
+    title: 'No items yet.', actionLabel: 'Send a document', onAction: () => navigate('#/internal/send'),
+    secondaryLabel: 'New item', onSecondary: () => navigate('#/internal/items/new'),
+  });
   const body = h('div', { class: 'ip-body' }, skeleton(4));
   const section = h('section', { class: 'ip-sec' }, toolbar, body);
   const page = h('div', { class: 'ip' }, pageTitle, subNav('items', navigate), section);

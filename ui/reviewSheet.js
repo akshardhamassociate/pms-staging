@@ -97,11 +97,14 @@ export function createReviewSheet(item, version, opts = {}) {
     const steps = Array.isArray(version.steps) ? version.steps : [];
     const firstVersion = version.number === 1;
     const url = normalizeDriveUrl(version.docUrl);
+    const hasSteps = steps.length > 0;
+    const purpose = String(version.purpose || '');
+    // 1.2 sends have no steps: the purpose is just the sender's note. Older versions keep Purpose and Steps.
     const pvEl = h('div', { class: 'rv-preview' },
-      h('p', { class: 'lbl' }, 'Purpose'),
-      h('p', { class: 'rv-text' }, String(version.purpose || '')),
-      h('p', { class: 'lbl' }, 'Steps'),
-      h('ol', { class: 'rv-list' }, steps.map((s) => h('li', null, String(s)))),
+      hasSteps || purpose ? h('p', { class: 'lbl' }, hasSteps ? 'Purpose' : 'Note') : null,
+      hasSteps || purpose ? h('p', { class: 'rv-text' }, purpose) : null,
+      hasSteps ? h('p', { class: 'lbl' }, 'Steps') : null,
+      hasSteps ? h('ol', { class: 'rv-list' }, steps.map((s) => h('li', null, String(s)))) : null,
       h('p', { class: 'lbl' }, 'What changed'),
       changes.length && !firstVersion
         ? h('ul', { class: 'rv-list' }, changes.map((c) => h('li', null, String(c))))

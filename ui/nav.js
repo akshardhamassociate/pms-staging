@@ -24,6 +24,7 @@ const TAB_OF = {
   internalItems: 'internal',
   internalItem: 'internal',
   internalInputs: 'internal',
+  internalSend: 'internal',
 };
 
 const CONNECTION = {

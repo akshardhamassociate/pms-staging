@@ -125,10 +125,12 @@ service cloud.firestore {
     }
 
     // The manual "Move to" rule. 6 -> 7 (send for review) and 7 -> 8 (approval)
-    // are separate workflow actions, never manual moves.
+    // are separate workflow actions, never manual moves. 1.2: any stage up to 5
+    // may jump straight to 6 (one move takes a new document to 6).
     function manualMoveOk(from, to) {
       return stageOk(from) && stageOk(to) && from != to && (
         (from <= 6 && (to < from || (to == from + 1 && to != 7)))
+        || (from <= 5 && to == 6)
         || (from == 7 && to <= 6)
         || (from >= 8 && (to == from + 1 || to <= 6 || (to >= 8 && to < from)))
       );
@@ -151,27 +153,82 @@ service cloud.firestore {
 
     // ------------------------------------------------------------------ items
     // Read: any active user.
-    // Create: internal, as `item_created` (with itemsInternal at stage 1).
+    // Create: internal, as `item_created` (with itemsInternal at stage 1),
+    // optionally with an active assignee (assigneeEmail).
     // Update: a plain edit by internal (title, type, dueDate, ownerName,
-    // archived), or a workflow action: lastActivityId changes to a new activity
-    // whose verb picks the transition checked below. Delete: never.
+    // archived, assigneeEmail), Mark as seen by the assignee (seenAt only), or a
+    // workflow action: lastActivityId changes to a new activity whose verb picks
+    // the transition checked below. Delete: never.
     match /items/{itemId} {
       allow read: if isActive();
       allow create: if itemCreateOk(itemId);
-      allow update: if isActive() && (itemPlainEditOk() || itemWorkflowOk(itemId));
+      allow update: if isActive() && (itemPlainEditOk() || itemSeenOk() || itemWorkflowOk(itemId));
 
       // Versions - read: any active user. Create: internal, only inside the
-      // send-for-review batch that makes it the item's currentVersion.
-      // Immutable: no update, no delete.
+      // send-for-review or version_added batch that makes it the item's
+      // currentVersion. Immutable: no update, no delete.
       match /versions/{versionId} {
         allow read: if isActive();
         allow create: if versionCreateOk(itemId, versionId);
       }
 
-      // Client-visible comments - read: any active user. Writes: Slice 2.
+      // Client-visible comments - read: any active user. Create: any active
+      // user on a non-archived item, as themselves. No update, no delete.
       match /comments/{commentId} {
         allow read: if isActive();
+        allow create: if commentCreateOk(itemId);
       }
+    }
+
+    // The client-visible assignee: a lower-cased email whose users doc exists
+    // and is active. Checked on create and whenever a plain edit changes it.
+    function assigneeOk(e) {
+      return e is string && e.size() <= 254
+        && e == e.lower()
+        && e.matches('^[^\\s@/]+@[^\\s@/]+$')
+        && exists(docPath('users', e))
+        && get(docPath('users', e)).data.get('active', false) == true;
+    }
+
+    // Plain edit: a changed assignee must be valid and cannot be removed (an
+    // unchanged one is not re-checked, so an item whose assignee was later
+    // deactivated can still be edited or archived). seenAt is never set or
+    // changed here; internal roles may only remove it (the app does so when it
+    // sets the assignee, so the person sees the item under "For you" again).
+    function assigneeEditOk(d, old) {
+      let changed = d.get('assigneeEmail', null) != old.get('assigneeEmail', null);
+      return (!('assigneeEmail' in d) || d.assigneeEmail is string)
+        && (!changed || ('assigneeEmail' in d && assigneeOk(d.assigneeEmail)))
+        && seenRemovedOnly(d, old);
+    }
+
+    // seenAt is unchanged or removed, never set or changed (plain edits by
+    // internal, and a new version shared or sent for review, which clears it).
+    function seenRemovedOnly(d, old) {
+      return !('seenAt' in d) || ('seenAt' in old && d.seenAt == old.seenAt);
+    }
+
+    // Mark as seen: only the assignee, only seenAt (server time) and the stamps.
+    // Archived items included.
+    function itemSeenOk() {
+      return resource.data.get('assigneeEmail', null) == email()
+        && onlyChanges(['seenAt', 'updatedAt', 'updatedBy'])
+        && request.resource.data.seenAt == request.time
+        && stampOk();
+    }
+
+    function commentCreateOk(itemId) {
+      let d = request.resource.data;
+      return isActive()
+        && exists(docPath('items', itemId))
+        && get(docPath('items', itemId)).data.archived == false
+        && d.keys().hasOnly(['text', 'authorEmail', 'authorName', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && d.keys().hasAll(['text', 'authorEmail', 'authorName', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && createStampOk()
+        && d.authorEmail == email()
+        && d.authorName is string && d.authorName.size() >= 1 && d.authorName.size() <= 80
+        && d.authorName == profile().data.get('name', null)
+        && noteOk(d.text);
     }
 
     function itemFieldsOk(d) {
@@ -186,11 +243,13 @@ service cloud.firestore {
       let d = request.resource.data;
       return isInternal()
         && d.keys().hasOnly(['title', 'type', 'function', 'clientStage', 'reviewState', 'currentVersion',
-             'dueDate', 'ownerName', 'archived', 'lastActivityId', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+             'dueDate', 'ownerName', 'assigneeEmail', 'archived', 'lastActivityId', 'createdAt', 'createdBy',
+             'updatedAt', 'updatedBy'])
         && d.keys().hasAll(['title', 'type', 'function', 'clientStage', 'reviewState', 'currentVersion',
              'archived', 'lastActivityId', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
         && createStampOk()
         && itemFieldsOk(d)
+        && (!('assigneeEmail' in d) || assigneeOk(d.assigneeEmail))
         && d['function'] == 'marketing'
         && d.clientStage == 'discussion'
         && d.reviewState == 'none'
@@ -202,9 +261,11 @@ service cloud.firestore {
 
     function itemPlainEditOk() {
       return isInternal()
-        && onlyChanges(['title', 'type', 'dueDate', 'ownerName', 'archived', 'updatedAt', 'updatedBy'])
+        && onlyChanges(['title', 'type', 'dueDate', 'ownerName', 'archived', 'assigneeEmail', 'seenAt',
+             'updatedAt', 'updatedBy'])
         && stampOk()
-        && itemFieldsOk(request.resource.data);
+        && itemFieldsOk(request.resource.data)
+        && assigneeEditOk(request.resource.data, resource.data);
     }
 
     // The activity `a` (a map) was written in this request, by the caller, for
@@ -228,6 +289,7 @@ service cloud.firestore {
       return newActivityOk(a, a.verb, 'itemId', itemId) && (
         (a.verb == 'moved_stage' && itemMoveOk(itemId, a, old, d))
         || (a.verb == 'sent_for_review' && itemSendOk(itemId, a, old, d))
+        || (a.verb == 'version_added' && itemVersionAddOk(itemId, a, old, d))
         || (a.verb == 'verified' && itemVerifyOk(old, d))
         || (a.verb == 'approved' && itemApproveOk(itemId, a, old, d))
         || (a.verb == 'requested_changes' && itemRequestChangesOk(itemId, a, old, d))
@@ -258,13 +320,34 @@ service cloud.firestore {
     // Admin may skip verification (activity.skipVerification == true).
     function itemSendOk(itemId, a, old, d) {
       return isInternal()
-        && onlyChanges(['clientStage', 'reviewState', 'currentVersion', 'lastActivityId', 'updatedAt', 'updatedBy'])
+        && onlyChanges(['clientStage', 'reviewState', 'currentVersion', 'seenAt', 'lastActivityId', 'updatedAt',
+             'updatedBy'])
+        && seenRemovedOnly(d, old)
         && old.reviewState in ['none', 'changes_requested']
         && d.clientStage == 'solution_review'
         && d.currentVersion == old.currentVersion + 1
         && ((d.reviewState == 'awaiting_verification' && a.get('skipVerification', false) == false)
             || (d.reviewState == 'awaiting_approval' && a.get('skipVerification', false) == true && isAdmin()))
         && stageAfter(itemId) == 7
+        && existsAfter(/databases/$(database)/documents/items/$(itemId)/versions/$(string(d.currentVersion)));
+    }
+
+    // version_added (internal): a new version shared without review. Only
+    // currentVersion moves (+1), with the version doc in the same batch; review
+    // state, client stage and itemsInternal stay as they are (internalStepOk has
+    // no version_added case, so itemsInternal cannot change in this batch).
+    // Only before review or after changes were requested: never while a review
+    // is pending (Arun approves the version that was sent) and never once
+    // approved (a new file goes through approval again). Not on archived items.
+    // seenAt may be removed so the assignee sees the new version.
+    function itemVersionAddOk(itemId, a, old, d) {
+      return isInternal()
+        && old.reviewState in ['none', 'changes_requested']
+        && old.archived == false
+        && onlyChanges(['currentVersion', 'seenAt', 'lastActivityId', 'updatedAt', 'updatedBy'])
+        && seenRemovedOnly(d, old)
+        && d.currentVersion == old.currentVersion + 1
+        && a.get('version', null) == d.currentVersion
         && existsAfter(/databases/$(database)/documents/items/$(itemId)/versions/$(string(d.currentVersion)));
     }
 
@@ -322,9 +405,13 @@ service cloud.firestore {
         && d.reviewState == orig.fromReviewState;
     }
 
+    // 1.2: purpose 0-500 characters and steps 0-30 (an approved product change;
+    // who may write is unchanged). A sent_for_review version carries
+    // sentForReviewAt; a version_added (shared) version does not.
     function versionCreateOk(itemId, versionId) {
       let d = request.resource.data;
       let item = getAfter(docPath('items', itemId)).data;
+      let a = getAfter(docPath('activity', item.lastActivityId)).data;
       return isInternal()
         && d.keys().hasOnly(['number', 'purpose', 'steps', 'changes', 'docUrl', 'sentForReviewAt',
              'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
@@ -332,12 +419,12 @@ service cloud.firestore {
         && d.number is int
         && string(d.number) == versionId
         && item.currentVersion == d.number
-        && d.purpose is string && d.purpose.trim().size() >= 10 && d.purpose.size() <= 500
-        && d.steps is list && d.steps.size() >= 1 && d.steps.size() <= 30
+        && d.purpose is string && d.purpose.size() <= 500
+        && d.steps is list && d.steps.size() <= 30
         && (!('changes' in d) || (d.changes is list && d.changes.size() <= 20))
         && driveUrlOk(d.docUrl)
-        && d.sentForReviewAt == request.time
-        && newActivityOk(getAfter(docPath('activity', item.lastActivityId)).data, 'sent_for_review', 'itemId', itemId);
+        && ((newActivityOk(a, 'sent_for_review', 'itemId', itemId) && d.get('sentForReviewAt', null) == request.time)
+            || (newActivityOk(a, 'version_added', 'itemId', itemId) && !('sentForReviewAt' in d)));
     }
 
     // ---------------------------------------------------------- itemsInternal
@@ -548,7 +635,8 @@ service cloud.firestore {
     }
 
     function itemVerbs() {
-      return ['item_created', 'moved_stage', 'sent_for_review', 'verified', 'approved', 'requested_changes', 'undone'];
+      return ['item_created', 'moved_stage', 'sent_for_review', 'version_added', 'verified', 'approved',
+        'requested_changes', 'undone'];
     }
 
     function inputVerbs() {

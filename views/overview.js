@@ -1,5 +1,6 @@
-// Overview: greeting, project track with the next milestone, "Your turn" review cards, inputs checklist and live
-// activity. Everything comes in through deps (the data layer as deps.data) so the view can be tested with fakes.
+// Overview: greeting, "For you" (documents sent to me that I have not marked seen, plus the review cards for the items
+// waiting for my verify/approve action, an item in both shown once as a review card), project track with the next
+// milestone, inputs checklist and live activity. Everything comes in through deps (the data layer as deps.data) so the view can be tested with fakes.
 // Returns cleanup(); cleanup.setProfile(profile) applies a live profile change (name) in place.
 import { h, placeChildren } from '../ui/dom.js';
 import { prefersReducedMotion } from '../ui/motion.js';
@@ -8,13 +9,14 @@ import { createTrack } from '../ui/track.js';
 import { createReviewSheet } from '../ui/reviewSheet.js';
 import { createChecklist } from '../ui/checklist.js';
 import { createTimeline } from '../ui/timeline.js';
-import { formatYmdShort, greetingWord, msToNextGreeting } from '../domain/format.js';
+import { createDocSlot } from '../ui/docPreview.js';
+import { asDate, formatYmdShort, greetingWord, msToNextGreeting, timeAgo } from '../domain/format.js';
 import { nextMilestone } from '../data/feeds.js';
 import { friendlyMessage } from '../core/errors.js';
 import { watchOnline } from '../core/connection.js';
-import { canSubmitInput } from './labels.js';
+import { canSubmitInput, firstNameOf } from './labels.js';
 import {
-  ANNOUNCE, canAct, codeOf, createTeamGuard, reviewCalls, reviewCtx, turnStateFor, undoDecision, verifiedByName,
+  ANNOUNCE, canAct, codeOf, createTeamGuard, reviewCalls, reviewCtx, seenAfterReview, undoDecision, verifiedByName,
 } from './reviewActions.js';
 
 const REMOVE_AT_MS = 1950; // a decided review card removes itself then (ui/reviewSheet.js, spec 9.2)
@@ -25,6 +27,7 @@ const ITEM_ACTIVITY_LIMIT = 20;
 
 const alertEl = (text, cls = 'ov-err') => h('p', { class: cls, role: 'alert' }, text);
 const loadError = (err, what) => alertEl(friendlyMessage(codeOf(err), `load ${what}`));
+const lower = (v) => String(v == null ? '' : v).trim().toLowerCase();
 const plainClick = (e) => !(e.defaultPrevented || e.button > 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey);
 
 function greetingFor(date, name) {
@@ -51,7 +54,7 @@ export function renderOverview(main, deps) {
   const team = createTeamGuard(deps.users);
   const ownerUsers = [...team.users]; // the checklist keeps this array; refreshed in place when users load
   const role = profile.role;
-  const turn = turnStateFor(role) !== null; // other roles have no "Your turn" section
+  const me = () => lower(deps.userEmail || profile.email);
   const ctx = () => reviewCtx(db, profile, team.users);
 
   let destroyed = false;
@@ -90,6 +93,8 @@ export function renderOverview(main, deps) {
   }
 
   // ------------------------------------------------------------ greeting and announcements
+  const internal = role === 'admin' || role === 'internal';
+  const sendDocBtn = h('button', { type: 'button', class: 'btn bp ov-send', onclick: () => navigate('#/internal/send') }, 'Send a document');
   const greetEl = h('h1', { class: 'ov-greet' }, greetingFor(now(), profile.name));
   const refreshGreeting = () => {
     greetEl.textContent = greetingFor(now(), profile.name);
@@ -134,7 +139,7 @@ export function renderOverview(main, deps) {
     track.update(list, { needsYou: (it) => (frozen.get(it.id) === it ? true : isTurn(it)) });
   }
 
-  // D36: a bead of an item in Your turn opens its review; any other bead opens the item page.
+  // D36: a bead of an item in For you (a review card) opens its review; any other bead opens the item page.
   function onItemClick(it) {
     const rec = cards.get(it.id);
     if (rec && rec.el && rec.state === 'idle' && rec.el.isConnected) {
@@ -147,27 +152,132 @@ export function renderOverview(main, deps) {
     navigate(`#/item/${encodeURIComponent(it.id)}`);
   }
 
-  // ------------------------------------------------------------ Your turn
-  // One record per item in Your turn, keyed by item id:
+  // ------------------------------------------------------------ For you
+  // Review cards (items waiting for my verify/approve action) and rows (documents sent to me that I have not marked
+  // seen), deduped by item id: an item in both is a review card only. One record per review card, keyed by item id:
   // { id, item, state: 'idle' | 'busy' | 'decided', el (review card) | null, slot (skeleton or error), version,
   //   versions, acts, actsFailed, versionsError, built (what the card shows), frozen, unsubs }
   const cards = new Map();
   let order = []; // card ids in display order
-  const turnHead = h('h2', { class: 'ov-h', tabindex: '-1' }, 'Your turn');
+  const turnHead = h('h2', { class: 'ov-h', tabindex: '-1' }, 'For you');
   const countEl = h('span', { class: 'ov-count', 'aria-hidden': 'true' });
   const countSr = h('span', { class: 'sr-only' });
   const cardsEl = h('div', { class: 'ov-cards' });
-  const turnEmpty = h('p', { class: 'mu ov-empty' }, 'Nothing needs you right now.');
+  const rowsEl = h('div', { class: 'fy-rows' });
+  const turnEmpty = h('p', { class: 'mu ov-empty' }, 'Nothing for you right now.');
   const turnBody = h('div', null, skeleton(2));
   const turnTeamErr = alertEl('', 'ov-err ov-team-err');
-  const turnSection = turn ? h('section', { class: 'ov-turn', 'data-section': 'turn' }, turnHead, turnBody) : null;
+  const turnSection = h('section', { class: 'ov-turn', 'data-section': 'turn' }, turnHead, turnBody);
+
+  // Rows: assigned to me, not seen, not archived, and not already a review card. Newest first. A row is kept while
+  // its signature (id, title, sender, creation time, version) is unchanged, so focus on its buttons survives an
+  // unrelated snapshot. Its Preview toggle starts a versions listener only while it is open.
+  const rowRecs = new Map(); // item id -> { sig, el, destroy }
+  let rowIds = [];
+  const createdAt = (it) => asDate(it.createdAt, null);
+  const senderOf = (it) => lower(it.createdBy);
+  const sigOf = (it) => [it.id, it.title, senderOf(it) ? firstNameOf(team.users, senderOf(it)) : '', createdAt(it) ? createdAt(it).getTime() : '',
+    it.currentVersion].join('|');
+
+  function rowFor(it) {
+    const href = `#/item/${encodeURIComponent(it.id)}`;
+    const sender = senderOf(it);
+    const at = createdAt(it) || now(); // a pending server timestamp is "now"
+    const hasVersion = Number.isInteger(it.currentVersion) && it.currentVersion >= 1;
+    let unsub = null;
+    let open = false;
+    const slot = createDocSlot({ cls: 'fy-doc', expanded: true });
+    const box = h('div', { class: 'fy-prev' });
+    const toggle = hasVersion ? h('button', {
+      type: 'button', class: 'btn bg fy-toggle', 'aria-expanded': 'false',
+      onclick: () => (open ? collapse() : expand()),
+    }, 'Preview') : null;
+
+    function expand() {
+      open = true;
+      toggle.setAttribute('aria-expanded', 'true');
+      toggle.textContent = 'Hide preview';
+      unsub = data.watchItemVersions(db, it.id, (list) => {
+        if (destroyedRow() || !open) return;
+        const v = (Array.isArray(list) ? list : []).find((x) => x && x.number === it.currentVersion);
+        const el = slot.set(v ? v.docUrl : null);
+        placeChildren(box, el ? [el] : []);
+      }, (err) => {
+        if (!destroyedRow() && open) placeChildren(box, [loadError(err, 'the preview')]);
+      });
+    }
+
+    function stop() {
+      if (unsub) unsub();
+      unsub = null;
+    }
+
+    function collapse() {
+      open = false;
+      stop();
+      slot.destroy();
+      box.replaceChildren();
+      toggle.setAttribute('aria-expanded', 'false');
+      toggle.textContent = 'Preview';
+    }
+
+    let gone = false;
+    const destroyedRow = () => gone;
+    const el = h('div', { class: 'fy-row', 'data-id': it.id },
+      h('div', { class: 'fy-body' },
+        h('p', { class: 'fy-title' }, String(it.title || '')),
+        h('p', { class: 'mu fy-meta' }, `${sender ? firstNameOf(team.users, sender) : 'Someone'} · ${timeAgo(at, now())}`)),
+      h('div', { class: 'fy-act' }, toggle, h('a', {
+        class: 'btn bg fy-open',
+        href,
+        'aria-label': `Open ${String(it.title || '')}`,
+        onclick: (e) => {
+          if (!plainClick(e)) return;
+          e.preventDefault();
+          navigate(href);
+        },
+      }, 'Open')),
+      box);
+    return {
+      el,
+      destroy() {
+        gone = true;
+        stop();
+        slot.destroy();
+      },
+    };
+  }
+
+  function renderRows() {
+    const mine = me();
+    const wanted = !mine ? [] : (items || []).filter((it) => it && !it.archived && lower(it.assigneeEmail) === mine
+      && it.seenAt == null && !cards.has(it.id) && !isTurn(it));
+    const time = (it) => (createdAt(it) ? createdAt(it).getTime() : Infinity);
+    wanted.sort((a, b) => time(b) - time(a));
+    const next = new Map();
+    for (const it of wanted) {
+      const old = rowRecs.get(it.id);
+      const sig = sigOf(it);
+      if (old && old.sig === sig) {
+        next.set(it.id, old);
+      } else {
+        if (old) old.destroy();
+        next.set(it.id, { sig, ...rowFor(it) });
+      }
+    }
+    for (const [id, rec] of rowRecs) if (next.get(id) !== rec) rec.destroy();
+    rowRecs.clear();
+    for (const [id, rec] of next) rowRecs.set(id, rec);
+    rowIds = wanted.map((it) => it.id);
+    placeChildren(rowsEl, rowIds.map((id) => rowRecs.get(id).el));
+  }
 
   function renderTurnMeta() {
-    const n = [...cards.values()].filter((r) => r.state !== 'decided').length;
+    const n = [...cards.values()].filter((r) => r.state !== 'decided').length + rowIds.length;
     countEl.textContent = String(n);
     countSr.textContent = ` (${n} waiting)`;
     placeChildren(turnHead, n ? [turnHead.firstChild, countEl, countSr] : [turnHead.firstChild]);
-    placeChildren(turnBody, cards.size ? [cardsEl] : [cardsEl, turnEmpty]);
+    placeChildren(turnBody, cards.size || rowIds.length ? [cardsEl, rowsEl] : [cardsEl, rowsEl, turnEmpty]);
   }
 
   function placeCards() {
@@ -197,7 +307,7 @@ export function renderOverview(main, deps) {
       if (!destroyed && cards.get(rec.id) === rec && rec.state === 'busy') {
         rec.state = 'idle';
         rec.frozen = null;
-        // If the item has left Your turn meanwhile, this removes the card (destroy()); the card then shows the
+        // If the item has left For you meanwhile, this removes the card (destroy()); the card then shows the
         // friendly message as a toast instead of inline.
         reconcileTurn();
         updateTrack();
@@ -206,6 +316,7 @@ export function renderOverview(main, deps) {
     }
     if (destroyed || cards.get(rec.id) !== rec) return result;
     rec.state = 'decided';
+    seenAfterReview(data, ctx(), rec.frozen, me());
     decided.set(rec.id, { reviewState: rec.frozen.reviewState, currentVersion: rec.frozen.currentVersion });
     announce(ANNOUNCE[kind]);
     renderTurnMeta();
@@ -216,7 +327,7 @@ export function renderOverview(main, deps) {
   async function undo(id, title, result) {
     if (!(await undoDecision(data, ctx(), result, title))) return;
     if (destroyed) return;
-    decided.delete(id); // back in Your turn even if the snapshot has not changed yet
+    decided.delete(id); // back in For you even if the snapshot has not changed yet
     reconcileTurn();
     updateTrack();
   }
@@ -342,7 +453,7 @@ export function renderOverview(main, deps) {
   }
 
   function reconcileTurn() {
-    if (!turn || !items) return;
+    if (!items) return;
     for (const [id, was] of decided) {
       const it = items.find((x) => x.id === id);
       if (!it || it.reviewState !== was.reviewState || it.currentVersion !== was.currentVersion) decided.delete(id);
@@ -366,6 +477,7 @@ export function renderOverview(main, deps) {
       }
     }
     placeCards();
+    renderRows();
     renderTurnMeta();
     if (refocus) moveFocus(refocus);
   }
@@ -391,7 +503,7 @@ export function renderOverview(main, deps) {
   function onItemsError(err) {
     if (destroyed) return;
     showSectionError(trackSlot, loadError(err, 'the items'));
-    if (turn) showSectionError(turnBody, loadError(err, 'the items'));
+    showSectionError(turnBody, loadError(err, 'the items'));
   }
 
   // ------------------------------------------------------------ Inputs we need
@@ -447,6 +559,10 @@ export function renderOverview(main, deps) {
     team.set(list);
     ownerUsers.splice(0, ownerUsers.length, ...team.users);
     showTeamError();
+    if (items) { // sender names in the rows
+      renderRows();
+      renderTurnMeta();
+    }
     if (checklist && lastInputs) checklist.update(lastInputs);
   }
 
@@ -483,13 +599,14 @@ export function renderOverview(main, deps) {
 
   // ------------------------------------------------------------ page
   const page = h('div', { class: 'ov' },
-    h('div', { class: 'ov-top' }, greetEl),
+    h('div', { class: 'ov-top' }, greetEl, internal ? sendDocBtn : null),
+    turnSection,
     trackSection,
-    h('div', { class: turn ? 'ov-cols' : 'ov-cols ov-cols-1' }, turnSection, inputsSection),
+    h('div', { class: 'ov-cols ov-cols-1' }, inputsSection),
     activitySection,
     liveEl);
   main.replaceChildren(page);
-  for (const body of [trackSlot, turn ? turnBody : null, inputsBody, activityBody]) if (body) slowHint(body);
+  for (const body of [trackSlot, turnBody, inputsBody, activityBody]) slowHint(body);
 
   // Spec 11: the review cards' transaction actions follow the connection (deps.isOnline in tests).
   const onlineWatch = watchOnline(deps, (online) => {
@@ -520,6 +637,8 @@ export function renderOverview(main, deps) {
     }
     cards.clear();
     order = [];
+    for (const rec of rowRecs.values()) rec.destroy();
+    rowRecs.clear();
     for (const t of timers) clearTimeout(t);
     timers.clear();
     if (track) track.destroy();

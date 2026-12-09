@@ -44,6 +44,11 @@ export function canSubmitInput(profile, input) {
     && me !== '' && lower(input.ownerEmail) === me;
 }
 
+const ROLE_LABEL = { admin: 'Admin', internal: 'Internal', approver: 'Approver', bridge: 'Bridge', coordinator: 'Coordinator' };
+
+/** The human label of a user role; an unknown role is shown as given. */
+export const roleLabel = (role) => (Object.hasOwn(ROLE_LABEL, role) ? ROLE_LABEL[role] : String(role || ''));
+
 /** The first name of the user with `email` in `users`, or the email itself when unknown. */
 export function firstNameOf(users, email) {
   const e = lower(email);

@@ -13,9 +13,10 @@ const BY_ROLE = {
   input_submitted: () => ['admin', 'internal'],
 };
 const OWNER_VERBS = ['input_created', 'input_reminded'];
+const ASSIGNEE_VERBS = ['version_added'];
 const NOBODY = ['moved_stage', 'input_accepted'];
 
-export function recipientsFor(verb, { actorEmail, users = [], input, skipVerification } = {}) {
+export function recipientsFor(verb, { actorEmail, users = [], input, skipVerification, assigneeEmail } = {}) {
   const actor = lc(actorEmail);
   const active = users.filter((u) => u && u.active && lc(u.email));
   let emails;
@@ -25,6 +26,9 @@ export function recipientsFor(verb, { actorEmail, users = [], input, skipVerific
   } else if (OWNER_VERBS.includes(verb)) {
     const owner = lc(input && input.ownerEmail);
     emails = active.filter((u) => lc(u.email) === owner).map((u) => owner);
+  } else if (ASSIGNEE_VERBS.includes(verb)) {
+    const assignee = lc(assigneeEmail);
+    emails = active.filter((u) => lc(u.email) === assignee).map(() => assignee);
   } else if (NOBODY.includes(verb)) {
     emails = [];
   } else {

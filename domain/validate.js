@@ -57,15 +57,14 @@ export function validateItem({ title, type, dueDate } = {}) {
   return errors;
 }
 
+// 1.2: purpose (0-500 characters) and steps (0-30) are optional; only the Drive or Docs link is required. The rules'
+// versionCreateOk enforces the same limits.
 export function validateVersion({ purpose, steps, changes, docUrl } = {}) {
   const errors = {};
-  const p = len(purpose);
-  if (p < 10) errors.purpose = 'Describe the purpose in at least 10 characters';
-  else if (p > 500) errors.purpose = 'Keep the purpose under 500 characters';
+  if (len(purpose) > 500) errors.purpose = 'Keep the purpose under 500 characters';
 
   const st = Array.isArray(steps) ? steps : [];
-  if (st.length === 0) errors.steps = 'Add at least one step';
-  else if (st.length > 30) errors.steps = 'Keep it to 30 steps or fewer';
+  if (st.length > 30) errors.steps = 'Keep it to 30 steps or fewer';
   else if (st.some((x) => len(x) === 0)) errors.steps = 'Remove empty steps';
   else if (st.some((x) => len(x) > 200)) errors.steps = 'Each step must be 200 characters or fewer';
 
@@ -75,6 +74,39 @@ export function validateVersion({ purpose, steps, changes, docUrl } = {}) {
 
   if (!normalizeDriveUrl(docUrl)) errors.docUrl = DRIVE_MSG;
   return errors;
+}
+
+/**
+ * The note and file of a shared version ("Upload new version", "Send a document"). The note is stored, trimmed, as
+ * the version's purpose (0-500 characters); the link is required.
+ */
+export function validateShare({ note, docUrl } = {}) {
+  const errors = {};
+  if ((note !== undefined && note !== null && typeof note !== 'string') || len(note) > 500) {
+    errors.note = 'Keep the note under 500 characters';
+  }
+  if (!normalizeDriveUrl(docUrl)) errors.docUrl = DRIVE_MSG;
+  return errors;
+}
+
+const ASSIGNEE_MSG = 'Choose who to send this to';
+
+/**
+ * The client-visible assignee (items.assigneeEmail): an email address of at most 254 characters, no slash. Whether it
+ * is an active user is checked against the user list and by the rules. Returns the message or null.
+ */
+export function validateAssignee(email) {
+  const a = typeof email === 'string' ? email.trim() : '';
+  if (a === '' || a.length > 254 || !/^[^\s@/]+@[^\s@/]+$/.test(a)) return ASSIGNEE_MSG;
+  return null;
+}
+
+/** A comment: 1-2,000 characters after trimming (stored trimmed). Returns the message or null. */
+export function validateComment(text) {
+  const n = len(text);
+  if (n === 0) return 'Write a comment first';
+  if (n > 2000) return 'Keep the comment under 2,000 characters';
+  return null;
 }
 
 export function validateInputRequest({ title, ownerEmail, dueDate } = {}) {

@@ -85,6 +85,15 @@ export function formatShortDate(date) {
   return `${d} ${MONTHS[m - 1]}`;
 }
 
+const IST_TIME = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: true,
+});
+
+// 'D Mon, h:mm am' for a moment in time, by the IST clock (5 Dec, 10:00 am).
+export function formatDateTimeIST(date) {
+  return `${formatShortDate(date)}, ${IST_TIME.format(date).replace(/\s?(AM|PM)$/i, (_, ap) => ` ${ap.toLowerCase()}`)}`;
+}
+
 // A Firestore Timestamp (has toDate()), a plain { seconds, nanoseconds } object (a serialised Timestamp), a Date,
 // or a finite number (ms since the epoch). null/undefined (a pending server timestamp in a local snapshot, which
 // means "now") and anything else, including an invalid Date, give `fallback`.
@@ -135,6 +144,17 @@ function stageLabel(ctx) {
   return s.label;
 }
 
+/**
+ * A person's first name: the first word of `name`, or the local part of `email` (lower-cased) when there is no name.
+ * Empty string when neither is given.
+ */
+export function firstName(name, email) {
+  const word = typeof name === 'string' ? name.trim().split(/\s+/)[0] : '';
+  if (word) return word;
+  const e = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  return e ? e.split('@')[0] : '';
+}
+
 const ACTIVITY = {
   sent_for_review: (c) => `sent ${c.itemTitle} v${c.version} for review`,
   verified: (c) => `verified ${c.itemTitle} and sent it for approval`,
@@ -147,6 +167,9 @@ const ACTIVITY = {
   },
   moved_stage: (c) => `moved ${c.itemTitle} to ${stageLabel(c).toLowerCase()}`,
   item_created: (c) => `created ${c.itemTitle}`,
+  version_added: (c) => (c.assigneeFirstName
+    ? `shared "${c.itemTitle}" with ${c.assigneeFirstName}`
+    : `shared "${c.itemTitle}"`),
   input_created: (c) => `asked for ${c.inputTitle}`,
   input_submitted: (c) => `submitted ${c.inputTitle}`,
   input_accepted: (c) => `accepted ${c.inputTitle}`,

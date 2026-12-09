@@ -19,6 +19,7 @@ import { renderInputs } from '../views/inputs.js';
 import { renderActivity } from '../views/activity.js';
 import { renderInternalItems } from '../views/internal/items.js';
 import { renderItemEditor } from '../views/internal/itemEditor.js';
+import { renderSendDocument } from '../views/internal/send.js';
 import { renderInternalInputs } from '../views/internal/inputs.js';
 import { renderPlaceholder } from '../views/placeholder.js';
 
@@ -39,6 +40,7 @@ const VIEWS = {
   internalItems: renderInternalItems,
   internalItem: (main, deps) => renderItemEditor(main, deps, deps.route.params.id === 'new' ? null : deps.route.params.id),
   internalInputs: renderInternalInputs,
+  internalSend: renderSendDocument,
 };
 
 /**

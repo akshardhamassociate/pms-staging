@@ -36,6 +36,21 @@ export function verifiedByName(activities, versionNumber) {
   return hit && hit.actorName ? hit.actorName : null;
 }
 
+/**
+ * After my own verify, approve or request changes on an item that was sent to me and that I have not marked seen: mark
+ * it seen (a plain write, offline-safe, fire and forget) so it does not come back under "For you". Never throws and
+ * never shows anything: the decision itself already succeeded.
+ */
+export function seenAfterReview(data, ctx, item, myEmail) {
+  const a = String((item && item.assigneeEmail) || '').trim().toLowerCase();
+  if (!item || !a || a !== String(myEmail || '').trim().toLowerCase() || item.seenAt != null) return;
+  try {
+    Promise.resolve(data.markSeen(ctx, item.id)).catch(() => {});
+  } catch {
+    // a failed mark-as-seen must never disturb the decision
+  }
+}
+
 /** The ctx every workflow call takes. */
 export const reviewCtx = (db, profile, users) => ({ db, user: profile, users });
 

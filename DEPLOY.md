@@ -1,4 +1,4 @@
-# Deploy 1.1.0 to staging
+# Deploy 1.2.0 to staging
 
 Run in Google Cloud Shell (signed in as the project owner), one step at a time.
 
@@ -54,13 +54,13 @@ Users are told about a new version from meta/app; raising it before Pages serves
 that is not there yet. Wait until this prints a line (Pages can take a few minutes):
 
 ```
-curl -s https://akshardhamassociate.github.io/pms-staging/sw.js | grep "APP_VERSION = '1.1.0'"
+curl -s https://akshardhamassociate.github.io/pms-staging/sw.js | grep "APP_VERSION = '1.2.0'"
 ```
 
 Then:
 
 ```
-node scripts/seed.js --project akd-pms-staging --meta 1.1.0
+node scripts/seed.js --project akd-pms-staging --meta 1.2.0
 ```
 
 Between a deploy and Refresh, the new index.html runs with the old cached modules. Never change the import map or the

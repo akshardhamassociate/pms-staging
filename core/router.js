@@ -1,10 +1,10 @@
 // Hash router. Routes: #/overview (default for '', '#', '#/' and any unknown hash), #/work, #/item/:id, #/inputs,
-// #/activity, #/internal/items, #/internal/items/:id, #/internal/inputs. A query string after the path (?a=b) is
+// #/activity, #/internal/items, #/internal/items/:id, #/internal/inputs, #/internal/send. A query string after the path (?a=b) is
 // parsed into route.query. Internal routes are for the admin and internal roles only: anyone else is sent to
 // #/overview with location.replace (no history entry) and the internal route is never rendered.
 
 const INTERNAL_ROLES = ['admin', 'internal'];
-const INTERNAL_ROUTES = ['internalItems', 'internalItem', 'internalInputs'];
+const INTERNAL_ROUTES = ['internalItems', 'internalItem', 'internalInputs', 'internalSend'];
 const OVERVIEW_HASH = '#/overview';
 
 const STATIC = {
@@ -14,6 +14,7 @@ const STATIC = {
   activity: 'activity',
   'internal/items': 'internalItems',
   'internal/inputs': 'internalInputs',
+  'internal/send': 'internalSend',
 };
 
 export const isInternalRoute = (name) => INTERNAL_ROUTES.includes(name);

@@ -9,13 +9,13 @@
 // read itemsInternal: approve, request changes and undo only update its internalStage without reading it.
 // Every write promise goes through trackWrite() so the connection indicator shows "Syncing" until it settles.
 import {
-  collection, doc, onSnapshot, orderBy, query, serverTimestamp, updateDoc, where,
+  collection, deleteField, doc, onSnapshot, orderBy, query, serverTimestamp, updateDoc, where,
 } from 'firebase/firestore';
 import { canManualMove, clientStageOf, reviewStateAfterManualMove } from '../domain/stages.js';
 import {
-  normalizeDriveUrl, validateInternalFields, validateItem, validateNote, validateVersion,
+  normalizeDriveUrl, validateAssignee, validateInternalFields, validateItem, validateNote, validateShare, validateVersion,
 } from '../domain/validate.js';
-import { activityText } from '../domain/format.js';
+import { activityText, firstName } from '../domain/format.js';
 import { recipientsFor } from '../domain/notify.js';
 import { AppError } from '../core/errors.js';
 import { trackWrite } from '../core/connection.js';
@@ -26,14 +26,30 @@ import {
 
 const UNDO_WINDOW_MS = 2 * 60 * 1000;
 const MAX_TEXT = 2500;
-const ITEM_EDIT_KEYS = ['title', 'type', 'dueDate', 'ownerName', 'archived'];
+const ITEM_EDIT_KEYS = ['title', 'type', 'dueDate', 'ownerName', 'archived', 'assigneeEmail'];
 const INTERNAL_EDIT_KEYS = ['difficulty', 'researchNotes', 'feasibilityNotes', 'assigneeEmail'];
 const AWAITING = ['awaiting_verification', 'awaiting_approval'];
+const SHAREABLE = ['none', 'changes_requested']; // review states in which a version may be shared (version_added)
 const UNDOABLE = { approved: 'approved', requested_changes: 'changes_requested' };
 
 // ---------------------------------------------------------------- helpers
 
 const trimAll = (list) => (Array.isArray(list) ? list.map((s) => String(s).trim()) : []);
+const trimText = (v) => (typeof v === 'string' ? v.trim() : '');
+
+/**
+ * The client-visible assignee's error, or null. Besides the email shape, when the active user list is loaded
+ * (ctx.users) the assignee must be on it; the rules check the same against users/{email}.
+ */
+function assigneeError(ctx, email) {
+  const shape = validateAssignee(email);
+  if (shape) return shape;
+  const users = ctx && Array.isArray(ctx.users) ? ctx.users : [];
+  if (users.length && !users.some((u) => u && u.active === true && lower(u.email) === lower(email))) {
+    return validateAssignee('');
+  }
+  return null;
+}
 
 /** Maps a failure to an AppError; unexpected ones (code 'unknown') are reported. */
 const fail = (err, action) => failAs(err, `items: ${action}`);
@@ -47,7 +63,9 @@ function ownerNameError(name) {
 // D12: the activity text needs these fields; anything missing means we write nothing.
 function contextComplete(verb, c) {
   if (typeof c.itemTitle !== 'string' || c.itemTitle.trim() === '') return false;
-  if ((verb === 'sent_for_review' || verb === 'approved') && !(Number.isInteger(c.version) && c.version >= 1)) return false;
+  if (['sent_for_review', 'approved', 'version_added'].includes(verb) && !(Number.isInteger(c.version) && c.version >= 1)) {
+    return false;
+  }
   if (verb === 'requested_changes' && (typeof c.note !== 'string' || c.note.trim() === '')) return false;
   if (verb === 'undone' && !Object.hasOwn(UNDOABLE, c.undoneVerb)) return false;
   if (verb === 'moved_stage' && !c.toStageKey && !c.toInternalStage) return false;
@@ -147,12 +165,19 @@ export function watchItemInternal(db, itemId, cb, onError) {
 
 // ------------------------------------------------------------ create/edit
 
-/** Creates items + itemsInternal (stage 1) + a client-visible item_created activity. Returns { itemId, activityId }. */
-export async function createItem(ctx, { title, type, dueDate, ownerName } = {}) {
+/**
+ * Creates items + itemsInternal (stage 1) + a client-visible item_created activity. Returns { itemId, activityId }.
+ * `assigneeEmail` (optional) is the client-visible assignee ("For you"), stored lower-cased.
+ */
+export async function createItem(ctx, { title, type, dueDate, ownerName, assigneeEmail } = {}) {
   ensureOnline();
   const errors = validateItem({ title, type, dueDate });
   const ownerErr = ownerNameError(ownerName);
   if (ownerErr) errors.ownerName = ownerErr;
+  if (assigneeEmail != null) {
+    const aErr = assigneeError(ctx, assigneeEmail);
+    if (aErr) errors.assigneeEmail = aErr;
+  }
   if (Object.keys(errors).length) throw invalid(errors);
 
   const { db } = ctx;
@@ -170,6 +195,7 @@ export async function createItem(ctx, { title, type, dueDate, ownerName } = {}) 
       currentVersion: 0,
       dueDate: dueDate == null ? undefined : dueDate,
       ownerName: ownerName == null ? undefined : ownerName.trim(),
+      assigneeEmail: assigneeEmail == null ? undefined : lower(assigneeEmail),
       archived: false,
       lastActivityId: activityRef.id,
       ...createStamps(email),
@@ -182,8 +208,9 @@ export async function createItem(ctx, { title, type, dueDate, ownerName } = {}) 
 }
 
 /**
- * Plain edit of client-visible fields (title, type, dueDate, ownerName, archived). Validates first (throws invalid
- * with err.fields, nothing written). The returned promise resolves only when the server acknowledges the write, so it
+ * Plain edit of client-visible fields (title, type, dueDate, ownerName, archived, assigneeEmail). Validates first
+ * (throws invalid with err.fields, nothing written). Setting assigneeEmail also clears seenAt, so the new assignee
+ * sees the item under "For you"; the assignee cannot be removed. The returned promise resolves only when the server acknowledges the write, so it
  * can stay pending while offline (Firestore queues it): the UI must apply the change optimistically and not block on
  * this promise.
  */
@@ -200,6 +227,10 @@ export async function updateItemFields(ctx, itemId, patch = {}) {
     if (e) errors.ownerName = e;
   }
   if ('archived' in patch && typeof patch.archived !== 'boolean') errors.archived = 'Choose whether the item is archived';
+  if ('assigneeEmail' in patch) {
+    const aErr = assigneeError(ctx, patch.assigneeEmail);
+    if (aErr) errors.assigneeEmail = aErr;
+  }
   if (Object.keys(errors).length) throw invalid(errors);
 
   const data = {};
@@ -208,10 +239,28 @@ export async function updateItemFields(ctx, itemId, patch = {}) {
   if ('dueDate' in patch) data.dueDate = patch.dueDate == null ? '' : patch.dueDate;
   if ('ownerName' in patch) data.ownerName = patch.ownerName == null ? '' : patch.ownerName.trim();
   if ('archived' in patch) data.archived = patch.archived;
+  if ('assigneeEmail' in patch) {
+    data.assigneeEmail = lower(patch.assigneeEmail);
+    data.seenAt = deleteField();
+  }
   try {
     await trackWrite(updateDoc(doc(ctx.db, 'items', itemId), { ...data, ...stamps(me(ctx)) }));
   } catch (err) {
     throw fail(err, 'edit');
+  }
+}
+
+/**
+ * The assignee marks the item seen ("Mark as seen"): a plain write of seenAt and the stamps only, so it works offline
+ * (Firestore queues it). The rules allow it only for items.assigneeEmail, archived items included. The returned
+ * promise resolves when the server acknowledges the write: the UI must not block on it.
+ */
+export async function markSeen(ctx, itemId) {
+  if (!isId(itemId)) throw invalid();
+  try {
+    await trackWrite(updateDoc(doc(ctx.db, 'items', itemId), { seenAt: serverTimestamp(), ...stamps(me(ctx)) }));
+  } catch (err) {
+    throw fail(err, 'mark seen');
   }
 }
 
@@ -275,9 +324,10 @@ export async function moveStage(ctx, itemId, toStage, { fromStage } = {}) {
 
 /**
  * Sends a new version for client review (internal roles): 6 -> 7, awaiting_verification (or awaiting_approval when
- * an admin skips verification). Creates items/{id}/versions/{n}.
+ * an admin skips verification). Creates items/{id}/versions/{n} and clears seenAt.
  */
 export async function sendForReview(ctx, itemId, fields = {}, { skipVerification = false } = {}) {
+  // 1.2: purpose and steps are optional (validateVersion); only the link is required.
   ensureOnline();
   if (!isId(itemId)) throw invalid();
   const errors = validateVersion(fields);
@@ -305,15 +355,66 @@ export async function sendForReview(ctx, itemId, fields = {}, { skipVerification
         clientStage: 'solution_review',
         reviewState: skip ? 'awaiting_approval' : 'awaiting_verification',
         currentVersion: number,
+        seenAt: deleteField(), // a new version: the assignee sees it under "For you" again
       },
       internalStage: 7,
       version: {
         number,
-        purpose: fields.purpose.trim(),
+        purpose: trimText(fields.purpose),
         steps: trimAll(fields.steps),
         changes: trimAll(fields.changes),
         docUrl: normalizeDriveUrl(fields.docUrl),
         sentForReviewAt: serverTimestamp(),
+        ...createStamps(email),
+      },
+      activity,
+    };
+  });
+}
+
+/**
+ * Shares a new version without review (internal roles): one transaction that raises currentVersion by 1, creates
+ * items/{id}/versions/{n} ({ number, purpose: note, steps: [], changes: [], docUrl }) and a client-visible
+ * version_added activity naming the assignee, who is notified. Review state and stages stay as they are; seenAt is
+ * cleared so the assignee sees the new version. While a review is pending or once approved it rejects with
+ * item_changed; on an archived item with not_found.
+ */
+export async function addVersion(ctx, itemId, { note, docUrl } = {}) {
+  ensureOnline();
+  if (!isId(itemId)) throw invalid();
+  const errors = validateShare({ note, docUrl });
+  if (Object.keys(errors).length) throw invalid(errors);
+  const email = me(ctx);
+
+  return runWorkflow(ctx, 'add version', async (tx) => {
+    const item = await readItem(tx, ctx.db, itemId);
+    if (item.archived === true) throw new AppError('not_found');
+    // Only before review or after changes were requested (the rules refuse the rest too): never while a review is
+    // pending, since Arun approves the version that was sent, and never once approved, since a new file needs approval.
+    if (!SHAREABLE.includes(item.reviewState)) throw new AppError('item_changed');
+    const number = (Number.isInteger(item.currentVersion) ? item.currentVersion : NaN) + 1;
+    const assignee = typeof item.assigneeEmail === 'string' && item.assigneeEmail ? lower(item.assigneeEmail) : '';
+    const user = assignee ? (ctx.users || []).find((u) => u && lower(u.email) === assignee) : null;
+    const activity = buildActivity(ctx, {
+      verb: 'version_added',
+      itemId,
+      textCtx: {
+        itemTitle: item.title,
+        version: number,
+        assigneeFirstName: assignee ? firstName(user && user.name, assignee) : undefined,
+      },
+      extra: { version: number },
+      notifyOpts: { assigneeEmail: assignee },
+    });
+    return {
+      itemId,
+      item: { currentVersion: number, seenAt: deleteField() },
+      version: {
+        number,
+        purpose: trimText(note),
+        steps: [],
+        changes: [],
+        docUrl: normalizeDriveUrl(docUrl),
         ...createStamps(email),
       },
       activity,

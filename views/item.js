@@ -9,15 +9,19 @@ import { emptyState } from '../ui/empty.js';
 import { createReviewSheet } from '../ui/reviewSheet.js';
 import { createTimeline } from '../ui/timeline.js';
 import { createDocSlot } from '../ui/docPreview.js';
+import { createComments } from '../ui/comments.js';
+import { createSentTo } from '../ui/sentTo.js';
 import { CLIENT_STAGES } from '../domain/stages.js';
 import { asDate, formatShortDate } from '../domain/format.js';
 import { normalizeDriveUrl } from '../domain/validate.js';
 import { friendlyMessage } from '../core/errors.js';
 import { watchOnline } from '../core/connection.js';
 import {
-  ANNOUNCE, canAct, codeOf, createTeamGuard, reviewCalls, reviewCtx, undoDecision, verifiedByName,
+  ANNOUNCE, canAct, codeOf, createTeamGuard, reviewCalls, reviewCtx, seenAfterReview, undoDecision, verifiedByName,
 } from './reviewActions.js';
 import { safeDue, typeLabel } from './labels.js';
+
+const lower = (v) => String(v == null ? '' : v).trim().toLowerCase();
 
 const REMOVE_AT_MS = 1950; // a decided review card removes itself then (ui/reviewSheet.js, spec 9.2)
 const ANNOUNCE_DELAY_MS = 50; // the live region is cleared, then set a moment later, so a repeat is announced again
@@ -118,6 +122,31 @@ export function renderItem(main, deps, itemId) {
     }
   }
 
+  // ------------------------------------------------------------ sent to, latest version, comments (1.2)
+  const myEmail = () => lower(deps.userEmail || profile.email);
+  const sentTo = createSentTo({ onMarkSeen: () => data.markSeen(ctx(), itemId) });
+  const latestSlot = createDocSlot({ cls: 'it-latest', expanded: true });
+  let comments = null;
+
+  function nameOfAssignee() {
+    const e = lower(item && item.assigneeEmail);
+    const u = team.users.find((x) => x && lower(x.email) === e);
+    return u && typeof u.name === 'string' && u.name.trim() ? u.name.trim() : '';
+  }
+
+  function renderSent() {
+    if (!item) return;
+    sentTo.update({
+      item, name: nameOfAssignee(), isAssignee: !!lower(item.assigneeEmail) && lower(item.assigneeEmail) === myEmail(),
+    });
+  }
+
+  // The latest version's preview is open on this page; it follows the current version number.
+  function renderLatest() {
+    const v = item && (versions || []).find((x) => x && x.number === item.currentVersion);
+    latestSlot.set(v ? v.docUrl : null);
+  }
+
   // ------------------------------------------------------------ review card
   // One record while this user has a review to do here: { el (card) | null, slot (skeleton or error) | null,
   // state: 'idle' | 'busy' | 'decided', built (what the card shows), item }.
@@ -159,6 +188,7 @@ export function renderItem(main, deps, itemId) {
     }
     if (destroyed || card !== rec) return result;
     rec.state = 'decided';
+    seenAfterReview(data, ctx(), rec.item, myEmail());
     decided = { reviewState: rec.item.reviewState, currentVersion: rec.item.currentVersion };
     announce(ANNOUNCE[kind]);
     later(() => finalize(rec), prefersReducedMotion() ? 0 : REMOVE_AT_MS);
@@ -278,6 +308,13 @@ export function renderItem(main, deps, itemId) {
     h('h2', { class: 'ov-h' }, 'Versions'), versionsBody);
   const versionRows = new Map(); // number -> row, reused so focus on a link survives a snapshot
 
+  function versionStatus(v) {
+    const sentAt = asDate(v.sentForReviewAt, null);
+    if (sentAt) return `Sent for approval ${formatShortDate(sentAt)}`;
+    const made = asDate(v.createdAt, null);
+    return made ? `Shared ${formatShortDate(made)}` : 'Shared';
+  }
+
   function versionRow(v) {
     let row = versionRows.get(v.number);
     if (!row) {
@@ -289,8 +326,7 @@ export function renderItem(main, deps, itemId) {
       row = { el, num, sent, purpose, doc };
     }
     row.num.textContent = `Version ${v.number}`;
-    const at = asDate(v.sentForReviewAt, null);
-    row.sent.textContent = at ? `Sent ${formatShortDate(at)}` : 'Not sent yet';
+    row.sent.textContent = versionStatus(v);
     row.purpose.textContent = String(v.purpose || '');
     const url = normalizeDriveUrl(v.docUrl);
     const docEl = row.doc.set(url);
@@ -311,6 +347,7 @@ export function renderItem(main, deps, itemId) {
     placeChildren(versionsList, [...next.values()].map((r) => r.el));
     const err = versionsBody.querySelector(':scope > .ov-err');
     placeChildren(versionsBody, [next.size ? versionsList : versionsEmpty, err].filter(Boolean));
+    renderLatest();
     renderReview();
   }
 
@@ -346,6 +383,10 @@ export function renderItem(main, deps, itemId) {
   }
 
   function startDetail() {
+    if (!comments) {
+      comments = createComments({ watch: (cb, onError) => data.watchComments(db, itemId, cb, onError), add: (text) => data.addComment(ctx(), itemId, text), now });
+      layoutPage();
+    }
     detailUnsubs.push(data.watchItemVersions(db, itemId, onVersions, onVersionsError));
     detailUnsubs.push(data.watchActivity(db, { role, itemId, limit: ACTIVITY_LIMIT }, onActs, onActsError));
   }
@@ -353,6 +394,8 @@ export function renderItem(main, deps, itemId) {
   function stopDetail() {
     for (const u of detailUnsubs) u();
     detailUnsubs = [];
+    if (comments) comments.destroy();
+    comments = null;
   }
 
   // ------------------------------------------------------------ page
@@ -366,7 +409,8 @@ export function renderItem(main, deps, itemId) {
     const review = card ? reviewSection : null;
     placeChildren(page, notFound
       ? [emptyEl, card && card.state !== 'idle' ? reviewSection : null, liveEl].filter(Boolean)
-      : [headSection, review, versionsSection, activitySection, liveEl].filter(Boolean));
+      : [headSection, item && lower(item.assigneeEmail) ? sentTo.el : null, latestSlot.el.firstChild && !card ? latestSlot.el : null, review, comments && comments.el,
+        versionsSection, activitySection, liveEl].filter(Boolean));
   }
 
   function onItems(list) {
@@ -395,6 +439,8 @@ export function renderItem(main, deps, itemId) {
     }
     item = it;
     renderHead();
+    renderSent();
+    renderLatest();
     renderReview();
   }
 
@@ -411,6 +457,7 @@ export function renderItem(main, deps, itemId) {
     if (destroyed) return;
     team.set(list);
     showTeamError();
+    renderSent();
   }
 
   function onUsersError(err) {
@@ -444,6 +491,8 @@ export function renderItem(main, deps, itemId) {
     for (const t of timers) clearTimeout(t);
     timers.clear();
     if (timeline) timeline.destroy();
+    sentTo.destroy();
+    latestSlot.destroy();
     for (const r of versionRows.values()) r.doc.destroy();
     versionRows.clear();
     page.remove();

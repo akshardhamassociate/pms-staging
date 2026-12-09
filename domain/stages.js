@@ -64,6 +64,7 @@ export function canManualMove(from, to) {
 
   if (from <= 6) {
     if (to < from) return true; // back to any earlier stage
+    if (from <= 5 && to === 6) return true; // 1.2: jump straight to 6, so a new document reaches it in one move
     return to === from + 1 && to !== REVIEW_STAGE; // one step forward, never into 7
   }
 
