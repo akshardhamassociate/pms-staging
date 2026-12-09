@@ -45,7 +45,7 @@ const VIEWS = {
  * The signed-in app: shell + router + the current view. Returns { shell, setProfile(profile), destroy() }.
  * A live profile change updates in place; a role change re-renders the current view (its data depends on the role).
  */
-function mountApp(root, deps, { db, profile, onSignOut }) {
+function mountApp(root, deps, { db, profile, onSignOut, drive }) {
   let current = profile;
   let route = null;
   let cleanupView = null;
@@ -66,6 +66,8 @@ function mountApp(root, deps, { db, profile, onSignOut }) {
       cleanupView = VIEWS[route.name](shell.main, {
         db,
         profile: current,
+        drive,
+        userEmail: String(current.email || '').toLowerCase(), // read at render time, so a profile change is picked up
         navigate: (hash) => router.navigate(hash),
         isMobile: shell.isMobile,
         onLayoutChange: shell.onLayoutChange,
@@ -126,6 +128,8 @@ export async function boot(deps) {
     return noop;
   }
 
+  // Google Drive upload: one wrapper per boot. Unavailable (null or placeholder config) means no Upload button.
+  const drive = deps.createDrive(env.drive);
   const { db, auth } = deps.initFirebase(env);
   deps.configureErrorReporting({
     db,
@@ -291,7 +295,7 @@ export async function boot(deps) {
       if (app) app.setProfile(profile);
       else {
         const leavingNodes = screen === 'signin' ? [...root.childNodes] : [];
-        app = mountApp(root, deps, { db, profile, onSignOut: signOut });
+        app = mountApp(root, deps, { db, profile, onSignOut: signOut, drive });
         screen = 'app';
         startTransition(leavingNodes);
       }

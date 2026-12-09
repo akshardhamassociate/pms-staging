@@ -5,6 +5,7 @@ import { configureErrorReporting, installGlobalHandlers } from './core/errors.js
 import {
   clearLocalCache, completeEmailLinkSignIn, sendEmailLink, signInWithGoogle, signOutUser, watchSession,
 } from './core/auth.js';
+import { createDrive } from './core/drive.js';
 import { watchConnection } from './core/connection.js';
 import { readVersion } from './core/version.js';
 import { applyUpdate, forceUpdate, prepareUpdate, registerServiceWorker } from './core/serviceWorker.js';
@@ -29,6 +30,7 @@ boot({
   sendEmailLink,
   signOutUser,
   clearLocalCache,
+  createDrive,
   window,
   // New-version check and the service worker (Task 15)
   readVersion,

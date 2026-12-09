@@ -4,11 +4,11 @@
 //   node scripts/seed.js --local --demo                           emulator (project demo-pms): test users + demo data
 //   node scripts/seed.js --project akd-pms-staging --demo         staging demo data, only before real users exist (refused on akd-pms-live)
 //   node scripts/seed.js --project <id> --users users.json        real users: [{ "email", "name", "role", "team" }]
-//   node scripts/seed.js --project <id> --meta 1.0.1 [--min]      meta/app versions
+//   node scripts/seed.js --project <id> --meta 1.1.0 [--min]      meta/app versions
 //
 // --local talks to the emulator (FIRESTORE_EMULATOR_HOST, default 127.0.0.1:8080) as the owner (rules bypassed).
 // --project talks to the real project with the access token of the gcloud account (Cloud Shell is already signed
-// in; elsewhere run `gcloud auth login` first). The token is never printed.
+// in; with no token the script prints the fix, see NO_TOKEN_MESSAGE below). The token is never printed.
 // Every run is one atomic commit: either everything is written or nothing is. Nothing is ever deleted.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -52,7 +52,7 @@ export function parseArgs(argv) {
   }
   out.projectId = out.local ? PROJECTS.local : project;
   if (!out.demo && !out.usersFile && out.meta === null) throw new Error('Nothing to do: add --demo, --users or --meta');
-  if (out.meta !== null && !VERSION_RE.test(out.meta)) throw new Error('--meta needs a version like 1.0.1 (MAJOR.MINOR.PATCH)');
+  if (out.meta !== null && !VERSION_RE.test(out.meta)) throw new Error('--meta needs a version like 1.1.0 (MAJOR.MINOR.PATCH)');
   if (out.min && out.meta === null) throw new Error('Use --min only with --meta');
   if (out.demo && out.projectId === PROJECTS.live) {
     throw new Error(`Refusing to write demo data to ${PROJECTS.live}. Demo data is for the emulator and staging only.`);
@@ -336,13 +336,21 @@ function decodeValue(v) {
   return undefined;
 }
 
-function accessToken() {
+export const NO_TOKEN_MESSAGE = [
+  'Could not get a Google access token: Cloud Shell has no active account.',
+  'Fix: in Cloud Shell open the three-dot menu > Restart, click Authorize when asked, then run this command again.',
+  '(Or run: gcloud auth login --no-launch-browser - copy the whole link, not just the first line.)',
+].join('\n');
+
+const gcloudToken = () => execFileSync('gcloud', ['auth', 'print-access-token'], {
+  encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], shell: process.platform === 'win32',
+});
+
+export function accessToken({ exec = gcloudToken } = {}) {
   try {
-    return execFileSync('gcloud', ['auth', 'print-access-token'], {
-      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], shell: process.platform === 'win32',
-    }).trim();
+    return String(exec()).trim();
   } catch {
-    throw new Error('Could not get a Google access token. Run this in Cloud Shell, or run `gcloud auth login` first.');
+    throw new Error(NO_TOKEN_MESSAGE);
   }
 }
 

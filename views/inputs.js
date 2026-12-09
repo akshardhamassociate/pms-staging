@@ -3,6 +3,7 @@
 // bottom sheet (mobile). #/inputs?submit=<id> opens that form. Data comes in through deps.data. Returns cleanup();
 // cleanup.setProfile(profile) applies a live profile change in place.
 import { h, placeChildren, trackUnsaved } from '../ui/dom.js';
+import { createDriveUpload, attachLivePreview } from '../ui/driveUpload.js';
 import { skeleton } from '../ui/skeleton.js';
 import { showToast } from '../ui/toast.js';
 import { openBottomSheet } from '../ui/bottomSheet.js';
@@ -11,6 +12,7 @@ import { OFFLINE_ACTION, friendlyMessage } from '../core/errors.js';
 import { watchOnline } from '../core/connection.js';
 import { codeOf, createTeamGuard, reviewCtx } from './reviewActions.js';
 import { canSubmitInput, firstNameOf, inputMessage, inputStatus, orderInputs } from './labels.js';
+import { createDocSlot } from '../ui/docPreview.js';
 
 const SLOW_MS = 10000; // spec 12.4
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -73,8 +75,7 @@ export function renderInputs(main, deps) {
     const title = h('p', { class: 'in-title', tabindex: '-1' });
     const desc = h('p', { class: 'mu in-desc' });
     const status = h('span', { class: 'in-status' });
-    const doc = h('a', { class: 'ov-link in-doc', target: '_blank', rel: 'noopener' },
-      h('i', { class: 'ti ti-paperclip', 'aria-hidden': 'true' }), 'Open document');
+    const doc = createDocSlot({ cls: 'in-doc' });
     const statusLine = h('p', { class: 'in-statusline' }, status);
     const act = h('div', { class: 'in-act' });
     const main_ = h('div', { class: 'in-main' }, title, statusLine);
@@ -96,8 +97,8 @@ export function renderInputs(main, deps) {
     const done = input.status === 'submitted' || input.status === 'accepted';
     row.status.className = `in-status${st.overdue ? ' in-overdue' : ''}${done ? ' in-done' : ''}`;
     const url = input.status !== 'open' ? normalizeDriveUrl(input.driveUrl) : null;
-    if (url) row.doc.setAttribute('href', url);
-    placeChildren(row.statusLine, url ? [row.status, row.doc] : [row.status]);
+    const docEl = row.doc.set(url);
+    placeChildren(row.statusLine, docEl ? [row.status, docEl] : [row.status]);
 
     if (canRemind(input) && !row.remindBtn) {
       row.remindBtn = h('button', { type: 'button', class: 'btn bg', onclick: () => remind(row.id) });
@@ -139,6 +140,7 @@ export function renderInputs(main, deps) {
       fillRow(row, input);
       next.set(input.id, row);
     }
+    for (const [k, r] of rows) if (next.get(k) !== r) r.doc.destroy();
     rows.clear();
     for (const [k, v] of next) rows.set(k, v);
     placeChildren(listEl, [...next.values()].map((r) => r.el));
@@ -198,6 +200,10 @@ export function renderInputs(main, deps) {
     });
     const note = h('textarea', { id: noteId, name: 'note', class: 'in-field', rows: '3', 'aria-describedby': `${noteId}-err` });
     const urlErr = h('p', { class: 'in-ferr', id: `${urlId}-err` });
+    const upload = createDriveUpload({ drive: deps.drive, email: deps.userEmail || '', input: url, online: () => onlineWatch.online(), onFilled: () => live.refresh() });
+    if (upload) url.setAttribute('aria-describedby', `${url.getAttribute('aria-describedby')} ${upload.captionId} ${upload.statusId}`);
+    const previewHost = h('div', { class: 'du-preview' });
+    const live = attachLivePreview(url, previewHost);
     const noteErr = h('p', { class: 'in-ferr', id: `${noteId}-err` });
     const err = alertEl('', 'ov-err in-err');
     const mobile = isMobile();
@@ -205,7 +211,7 @@ export function renderInputs(main, deps) {
     const cancelBtn = h('button', { type: 'button', class: mobile ? 'btn bs btn-block' : 'btn bs' }, 'Cancel');
     const rec = {
       id: row.id, el: null, content: null, sheet: null, url, note, urlErr, noteErr, err, send, busy: false,
-      controls: [url, note, send, cancelBtn], offNote: h('p', { class: 'ip-offline', role: 'status' }, OFFLINE_ACTION),
+      controls: [url, note, send, cancelBtn], upload, live, offNote: h('p', { class: 'ip-offline', role: 'status' }, OFFLINE_ACTION),
     };
     url.addEventListener('input', () => setFieldError(rec, 'driveUrl', null));
     note.addEventListener('input', () => setFieldError(rec, 'note', null));
@@ -218,7 +224,7 @@ export function renderInputs(main, deps) {
         send_(rec);
       },
     },
-    h('label', { class: 'lbl', for: urlId }, 'Google Drive link'), url, urlErr,
+    h('label', { class: 'lbl', for: urlId }, 'Google Drive link'), url, upload, previewHost, urlErr,
     h('label', { class: 'lbl', for: noteId }, 'Note (optional)'), note, noteErr,
     err,
     h('div', { class: 'in-fact' }, send, cancelBtn));
@@ -228,6 +234,11 @@ export function renderInputs(main, deps) {
       ? h('div', { class: 'in-msheet' }, h('p', { class: 'disp in-mtitle' }, String(row.input.title || '')), rec.el)
       : rec.el;
     return rec;
+  }
+
+  function disposeForm(rec) {
+    if (rec.upload) rec.upload.destroy();
+    rec.live.destroy();
   }
 
   function setFieldError(rec, field, msg) {
@@ -250,6 +261,7 @@ export function renderInputs(main, deps) {
     rec.send.disabled = rec.busy || offline;
     if (offline && !rec.offNote.isConnected) rec.err.after(rec.offNote);
     if (!offline) rec.offNote.remove();
+    if (rec.upload) { rec.upload.setOnline(!offline); rec.upload.setLocked(rec.busy); }
   }
 
   function openForm(id) {
@@ -267,6 +279,7 @@ export function renderInputs(main, deps) {
         onClose: () => { // Escape, the scrim, or closeForm()
           if (forms.get(id) !== rec) return;
           forms.delete(id);
+          disposeForm(rec);
         },
       });
     } else {
@@ -281,6 +294,7 @@ export function renderInputs(main, deps) {
     if (forms.get(rec.id) !== rec) return;
     const hadFocus = rec.content.contains(document.activeElement);
     forms.delete(rec.id);
+    disposeForm(rec);
     if (rec.sheet) rec.sheet.close(); // returns focus to where it was before the sheet opened
     rec.content.remove();
     const row = rows.get(rec.id);
@@ -414,8 +428,12 @@ export function renderInputs(main, deps) {
     for (const u of unsubs) u();
     for (const t of timers) clearTimeout(t);
     timers.clear();
-    for (const rec of forms.values()) if (rec.sheet) rec.sheet.close();
+    for (const rec of forms.values()) {
+      disposeForm(rec);
+      if (rec.sheet) rec.sheet.close();
+    }
     forms.clear();
+    for (const r of rows.values()) r.doc.destroy();
     rows.clear();
     page.remove();
   }

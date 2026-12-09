@@ -8,6 +8,7 @@ import { skeleton } from '../ui/skeleton.js';
 import { emptyState } from '../ui/empty.js';
 import { createReviewSheet } from '../ui/reviewSheet.js';
 import { createTimeline } from '../ui/timeline.js';
+import { createDocSlot } from '../ui/docPreview.js';
 import { CLIENT_STAGES } from '../domain/stages.js';
 import { asDate, formatShortDate } from '../domain/format.js';
 import { normalizeDriveUrl } from '../domain/validate.js';
@@ -283,18 +284,17 @@ export function renderItem(main, deps, itemId) {
       const num = h('span', { class: 'it-vnum' });
       const sent = h('span', { class: 'mu it-vsent' });
       const purpose = h('p', { class: 'it-vpurpose' });
-      const link = h('a', { class: 'ov-link it-vdoc', target: '_blank', rel: 'noopener' },
-        h('i', { class: 'ti ti-paperclip', 'aria-hidden': 'true' }), 'Open document');
+      const doc = createDocSlot({ cls: 'it-vdoc' });
       const el = h('div', { class: 'it-ver' }, h('p', { class: 'it-vhead' }, num, ' ', sent), purpose);
-      row = { el, num, sent, purpose, link };
+      row = { el, num, sent, purpose, doc };
     }
     row.num.textContent = `Version ${v.number}`;
     const at = asDate(v.sentForReviewAt, null);
     row.sent.textContent = at ? `Sent ${formatShortDate(at)}` : 'Not sent yet';
     row.purpose.textContent = String(v.purpose || '');
     const url = normalizeDriveUrl(v.docUrl);
-    if (url) row.link.setAttribute('href', url);
-    placeChildren(row.el, [row.el.firstChild, row.purpose, url ? row.link : null].filter(Boolean));
+    const docEl = row.doc.set(url);
+    placeChildren(row.el, [row.el.firstChild, row.purpose, docEl].filter(Boolean));
     return row;
   }
 
@@ -305,6 +305,7 @@ export function renderItem(main, deps, itemId) {
     versionsError = null;
     const next = new Map();
     for (const v of versions) if (!next.has(v.number)) next.set(v.number, versionRow(v));
+    for (const [k, r] of versionRows) if (next.get(k) !== r) r.doc.destroy();
     versionRows.clear();
     for (const [k, r] of next) versionRows.set(k, r);
     placeChildren(versionsList, [...next.values()].map((r) => r.el));
@@ -443,6 +444,8 @@ export function renderItem(main, deps, itemId) {
     for (const t of timers) clearTimeout(t);
     timers.clear();
     if (timeline) timeline.destroy();
+    for (const r of versionRows.values()) r.doc.destroy();
+    versionRows.clear();
     page.remove();
   }
 

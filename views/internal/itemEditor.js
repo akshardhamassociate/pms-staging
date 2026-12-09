@@ -4,6 +4,8 @@
 // Transactions (create, send for review) need a connection; plain edits work offline (spec 11). Returns cleanup();
 // cleanup.setProfile(profile) applies a live profile change in place.
 import { h, placeChildren, trackUnsaved } from '../../ui/dom.js';
+import { createDriveUpload, attachLivePreview } from '../../ui/driveUpload.js';
+import { createDocSlot } from '../../ui/docPreview.js';
 import { skeleton } from '../../ui/skeleton.js';
 import { emptyState } from '../../ui/empty.js';
 import { showToast } from '../../ui/toast.js';
@@ -38,6 +40,9 @@ export function renderItemEditor(main, deps, itemId) {
   const ctx = () => reviewCtx(db, profile, team.users);
 
   let destroyed = false;
+  const docSlots = new Map(); // version number -> preview slot, kept across rebuilds so an open preview stays open
+  let docUpload = null; // Upload document button and live preview of the new-version link (set below; cleanup may run before)
+  let docLive = null;
   const unsubs = [];
   const timers = new Set();
   const later = (fn, ms) => {
@@ -260,9 +265,19 @@ export function renderItemEditor(main, deps, itemId) {
   // ------------------------------------------------------------ new version
   const isAdmin = () => profile.role === 'admin';
   const purpose = fieldRow('Purpose', textArea('purpose', 3));
-  const docUrl = fieldRow('Google Drive link', h('input', {
+  const docUrlInput = h('input', {
     name: 'docUrl', type: 'url', class: 'in-field', autocomplete: 'off', inputmode: 'url', placeholder: 'https://docs.google.com/...',
-  }));
+  });
+  docUpload = createDriveUpload({
+    drive: deps.drive, email: deps.userEmail || '', input: docUrlInput, online: () => online.online(),
+    onFilled: () => { if (docLive) docLive.refresh(); },
+  });
+  const docPreviewHost = h('div', { class: 'du-preview' });
+  const docUrl = fieldRow('Google Drive link', docUrlInput, { extra: h('div', null, docUpload, docPreviewHost) });
+  if (docUpload) {
+    docUrlInput.setAttribute('aria-describedby', `${docUrlInput.getAttribute('aria-describedby')} ${docUpload.captionId} ${docUpload.statusId}`);
+  }
+  docLive = attachLivePreview(docUrlInput, docPreviewHost);
   const vErr = alertEl('', 'ov-err in-err');
   let syncVersionUnsaved = () => {};
   const steps = listEditor({
@@ -284,6 +299,7 @@ export function renderItemEditor(main, deps, itemId) {
   for (const row of [purpose, docUrl]) row.el.addEventListener('input', () => { row.setError(null); vErr.textContent = ''; });
 
   function refreshSend() {
+    if (docUpload) { docUpload.setOnline(online.online()); docUpload.setLocked(sending); }
     sendBtn.disabled = sending || !online.online();
     if (online.online()) sendNote.remove();
     else if (!sendNote.isConnected) sendActions.after(sendNote);
@@ -292,6 +308,7 @@ export function renderItemEditor(main, deps, itemId) {
   function clearVersion() {
     purpose.el.value = '';
     docUrl.el.value = '';
+    if (docLive) docLive.refresh();
     steps.set(['']);
     changes.set([]);
     skipBox.checked = false;
@@ -387,13 +404,17 @@ export function renderItemEditor(main, deps, itemId) {
 
   function versionRow(v) {
     const at = asDate(v.sentForReviewAt, null);
-    const url = normalizeDriveUrl(v.docUrl);
+    let slot = docSlots.get(v.number);
+    if (!slot) {
+      slot = createDocSlot({ cls: 'it-vdoc' });
+      docSlots.set(v.number, slot);
+    }
+    const docEl = slot.set(v.docUrl);
     return h('div', { class: 'it-ver' },
       h('p', { class: 'it-vhead' }, h('span', { class: 'it-vnum' }, `Version ${v.number}`), ' ',
         h('span', { class: 'mu it-vsent' }, at ? `Sent ${formatShortDate(at)}` : 'Not sent yet')),
       h('p', { class: 'it-vpurpose' }, String(v.purpose || '')),
-      url ? h('a', { class: 'ov-link it-vdoc', href: url, target: '_blank', rel: 'noopener' },
-        h('i', { class: 'ti ti-paperclip', 'aria-hidden': 'true' }), 'Open document') : null);
+      docEl);
   }
 
   function onVersions(list) {
@@ -407,6 +428,10 @@ export function renderItemEditor(main, deps, itemId) {
     if (key !== versionsList.dataset.key) {
       versionsList.dataset.key = key;
       versionsList.replaceChildren(...vs.map(versionRow));
+      const live = new Set(vs.map((v) => v.number));
+      for (const [n, s] of docSlots) {
+        if (!live.has(n)) { s.destroy(); docSlots.delete(n); }
+      }
     }
     const e = versionsBody.querySelector(':scope > .ov-err');
     placeChildren(versionsBody, [vs.length ? versionsList : versionsEmpty, e].filter(Boolean));
@@ -494,6 +519,10 @@ export function renderItemEditor(main, deps, itemId) {
       if (destroyed) return;
       destroyed = true;
       online.stop();
+      for (const s of docSlots.values()) s.destroy();
+      docSlots.clear();
+      if (docUpload) docUpload.destroy();
+      if (docLive) docLive.destroy();
       for (const u of unsubs) u();
       for (const t of timers) clearTimeout(t);
       timers.clear();

@@ -13,6 +13,7 @@ import {
   SAVED, SAVED_OFFLINE, SLOW_MS, fieldRow, offlineNote, selectEl, showErrors, subNav, textArea, textInput,
   watchOnline,
 } from './shared.js';
+import { createDocSlot } from '../../ui/docPreview.js';
 
 // The owner list offers exactly the roles that can own and submit an input (views/labels.js INPUT_OWNER_ROLES, which
 // a test checks against firestore.rules inputOwnerOk).
@@ -166,8 +167,7 @@ export function renderInternalInputs(main, deps) {
     const title = h('p', { class: 'in-title', tabindex: '-1' });
     const desc = h('p', { class: 'mu in-desc' });
     const status = h('span', { class: 'in-status' });
-    const doc = h('a', { class: 'ov-link in-doc', target: '_blank', rel: 'noopener' },
-      h('i', { class: 'ti ti-paperclip', 'aria-hidden': 'true' }), 'Open document');
+    const doc = createDocSlot({ cls: 'in-doc' });
     const statusLine = h('p', { class: 'in-statusline' }, status);
     const act = h('div', { class: 'in-act' });
     const mainEl = h('div', { class: 'in-main' }, title, statusLine);
@@ -199,8 +199,8 @@ export function renderInternalInputs(main, deps) {
     const done = input.status === 'submitted' || input.status === 'accepted';
     row.status.className = `in-status${st.overdue ? ' in-overdue' : ''}${done ? ' in-done' : ''}`;
     const url = input.status !== 'open' ? normalizeDriveUrl(input.driveUrl) : null;
-    if (url) row.doc.setAttribute('href', url);
-    placeChildren(row.statusLine, url ? [row.status, row.doc] : [row.status]);
+    const docEl = row.doc.set(url);
+    placeChildren(row.statusLine, docEl ? [row.status, docEl] : [row.status]);
     fillActions(row);
   }
 
@@ -214,6 +214,7 @@ export function renderInternalInputs(main, deps) {
       fillRow(row, input);
       next.set(input.id, row);
     }
+    for (const [k, r] of rows) if (next.get(k) !== r) r.doc.destroy();
     rows.clear();
     for (const [k, v] of next) rows.set(k, v);
     placeChildren(listEl, [...next.values()].map((r) => r.el));
@@ -491,6 +492,7 @@ export function renderInternalInputs(main, deps) {
     if (slowTimer !== null) clearTimeout(slowTimer);
     slowTimer = null;
     forms.clear();
+    for (const r of rows.values()) r.doc.destroy();
     rows.clear();
     page.remove();
   }

@@ -401,19 +401,8 @@
 .rv-preview { border-top: 0.5px solid var(--divider); margin-top: 10px; padding: 2px 0 6px; }
 .rv-text { margin: 0; font-size: 13px; }
 .rv-list { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.6; }
-.rv-doc {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 12px 0 0;
-  padding: 8px 10px;
-  background: var(--oat);
-  border-radius: 10px;
-  font-size: 13px;
-  color: var(--esp);
-  text-decoration: none;
-}
-.rv-doc .ti { color: var(--mcd); }
+/* Holder of the document preview (ui/docPreview.js); the preview brings its own look. */
+.rv-doc { margin: 12px 0 0; }
 .rv-act { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
 .rv-note {
   width: 100%;
@@ -732,6 +721,28 @@
 .ov-headrow { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 10px; }
 .ov-headrow .ov-h { margin: 0; }
 .ov-link { font-size: 13px; color: var(--mcd); }
+
+/* Document preview (1.1): frame, toggle, caption, Open in Drive */
+.dp { margin: 6px 0; }
+.dp-toggle { margin-bottom: 8px; }
+.du { margin: 8px 0 4px; }
+.du-btn { margin-bottom: 4px; }
+.du-status { margin: 4px 0 0; font-size: 12px; min-height: 0; }
+.du-preview:empty { display: none; }
+.dp-frame:empty { display: none; }
+.dp-frame {
+  height: 70vh;
+  height: 70dvh;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 4px 14px 4px 4px;
+  overflow: hidden;
+  margin-bottom: 6px;
+}
+.dp-frame iframe { display: block; width: 100%; height: 100%; border: 0; }
+.dp-caption { font-size: 12px; color: var(--mcd); margin: 0 0 6px; }
+.dp-caption .ov-link { font-size: 12px; }
+@media (min-width: 720px) { .dp-frame { height: 560px; } }
 .rv-title:focus { outline: none; }
 
 /* Mobile Login -> Overview (spec 9.2), started by core/boot.js only right after the sign-in screen */
@@ -804,7 +815,8 @@
 .it-vnum { font-weight: 500; }
 .it-vsent { font-size: 12px; margin-left: 4px; }
 .it-vpurpose { margin: 2px 0 0; font-size: 13px; }
-.it-vdoc, .in-doc { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
+.it-vdoc, .in-doc { font-size: 12px; }
+.in-doc { display: block; margin-top: 4px; } /* a block: an open preview takes the main column's width beside the action buttons */
 
 /* Inputs page */
 .in-list { padding: 4px 14px; }

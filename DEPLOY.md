@@ -1,4 +1,4 @@
-# Deploy 1.0.1 to staging
+# Deploy 1.1.0 to staging
 
 Run in Google Cloud Shell (signed in as the project owner), one step at a time.
 
@@ -13,6 +13,10 @@ npx firebase-tools deploy --only firestore:rules,firestore:indexes --project akd
 ```
 
 If `npx firebase-tools deploy` says it failed to authenticate, run `npx firebase-tools login --no-localhost` and retry.
+
+If the seed script later says "Cloud Shell has no active account" (every new Cloud Shell session loses the gcloud login):
+open the three-dot menu > Restart, click Authorize when asked, then run the command again.
+Or run `gcloud auth login --no-launch-browser` and copy the whole link, not just the first line.
 
 Wait until every index shows Enabled in the Firebase console (Firestore Database > Indexes)
 before step 2 and before inviting anyone. New indexes take a few minutes to build; until they are Enabled the app's
@@ -50,13 +54,13 @@ Users are told about a new version from meta/app; raising it before Pages serves
 that is not there yet. Wait until this prints a line (Pages can take a few minutes):
 
 ```
-curl -s https://akshardhamassociate.github.io/pms-staging/sw.js | grep "APP_VERSION = '1.0.1'"
+curl -s https://akshardhamassociate.github.io/pms-staging/sw.js | grep "APP_VERSION = '1.1.0'"
 ```
 
 Then:
 
 ```
-node scripts/seed.js --project akd-pms-staging --meta 1.0.1
+node scripts/seed.js --project akd-pms-staging --meta 1.1.0
 ```
 
 Between a deploy and Refresh, the new index.html runs with the old cached modules. Never change the import map or the

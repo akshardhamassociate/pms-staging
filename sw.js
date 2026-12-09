@@ -6,7 +6,7 @@
 // background and waits; the app's Refresh button sends 'skipWaiting' to switch over.
 /* global self, caches, fetch, Request, Response */
 
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.1.0';
 const CACHE_PREFIX = 'pms-shell-';
 
 // The app shell. A unit test fails if a module, stylesheet or icon is missing here or a listed file does not exist.
@@ -16,6 +16,7 @@ const PRECACHE = [
   'core/auth.js',
   'core/boot.js',
   'core/connection.js',
+  'core/drive.js',
   'core/env.js',
   'core/errors.js',
   'core/firebase.js',
@@ -26,12 +27,15 @@ const PRECACHE = [
   'data/inputs.js',
   'data/items.js',
   'data/workflow.js',
+  'domain/docPreview.js',
   'domain/format.js',
   'domain/notify.js',
   'domain/stages.js',
   'domain/validate.js',
   'ui/bottomSheet.js',
   'ui/checklist.js',
+  'ui/docPreview.js',
+  'ui/driveUpload.js',
   'ui/dom.js',
   'ui/empty.js',
   'ui/motion.js',
